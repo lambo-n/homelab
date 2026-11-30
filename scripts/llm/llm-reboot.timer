@@ -1,0 +1,11 @@
+# Install: GPU-VM.md -> Reboots. Runs all day so the quiet clock has history
+# by the time the window opens; the script itself enforces the window.
+[Unit]
+Description=Check every 10 minutes whether llm can reboot onto a new kernel
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

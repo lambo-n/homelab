@@ -1,0 +1,117 @@
+#!/bin/bash
+# Reboot VM 105 onto a newly installed kernel, but only while the card is
+# idle and only 03:00-06:00 America/Los_Angeles. kured does this for the k3s
+# nodes; llm is outside the cluster and runs long GPU jobs overnight, so a
+# blind unattended-upgrades reboot would cut them off. GPU-VM.md -> Reboots.
+#
+# Runs every 10 minutes from llm-reboot.timer, all day: the quiet clock below
+# has to be running before the window opens. Installed to
+# /usr/local/sbin/llm-reboot; `sudo llm-reboot --dry-run` prints the verdict
+# without rebooting.
+#
+# Reboots only if ALL of these hold:
+#   - /var/run/reboot-required exists (unattended-upgrades wrote it)
+#   - inside the window
+#   - llm_mode is "normal": agent, heretic, image and music-instrument modes
+#     are someone's deliberate choice, and a reboot would silently undo them
+#   - only llama-fast, llama-router and whisper-server hold the GPU: a job
+#     started from a login (a benchmark, music-instrument-gen, a test build)
+#     or sd-server blocks it
+#   - no request is in flight, and llama's token counters have not moved for
+#     QUIET_MIN minutes (catches agent runs that pause between turns)
+#   - llama.prom is fresh; a stale file means the busy signals are unknown
+set -euo pipefail
+
+PROM=/var/lib/prometheus/node-exporter/llama.prom
+OUT=/var/lib/prometheus/node-exporter/llm-reboot.prom
+STATE_DIR=/var/lib/llm-reboot
+QUIET_MIN=30
+TZ_WINDOW=America/Los_Angeles
+START_H=3
+END_H=6
+ALLOWED_UNITS=" llama-fast.service llama-router.service whisper-server.service "
+
+dry=0
+[ "${1:-}" = --dry-run ] && dry=1
+now=$(date +%s)
+blockers=()
+
+metrics() {
+  # $1 = 1 if a reboot is pending, $2 = 1 if blocked; written atomically.
+  local tmp
+  tmp=$(mktemp "${OUT%/*}/.llm-reboot.prom.XXXXXX")
+  {
+    echo "# HELP llm_reboot_blocked 1 if a pending reboot is being held back."
+    echo "# TYPE llm_reboot_blocked gauge"
+    echo "llm_reboot_blocked $2"
+  } > "$tmp"
+  chmod 644 "$tmp"
+  mv "$tmp" "$OUT"
+}
+
+mkdir -p "$STATE_DIR"
+
+# --- quiet clock: always updated, so it has history when the window opens
+snap=$(grep -E '^llamacpp:(n_decode_total|prompt_tokens_total)\{' "$PROM" \
+  2>/dev/null | sort || true)
+if [ ! -f "$STATE_DIR/snapshot" ] || \
+   [ "$snap" != "$(cat "$STATE_DIR/snapshot")" ]; then
+  printf '%s\n' "$snap" > "$STATE_DIR/snapshot"
+  echo "$now" > "$STATE_DIR/since"
+fi
+since=$(cat "$STATE_DIR/since")
+quiet=$(( (now - since) / 60 ))
+
+if [ ! -e /var/run/reboot-required ]; then
+  metrics 0 0
+  echo "llm-reboot: no reboot required"
+  exit 0
+fi
+
+# --- blockers
+h=$(TZ=$TZ_WINDOW date +%-H)
+if [ "$h" -lt "$START_H" ] || [ "$h" -ge "$END_H" ]; then
+  blockers+=("outside ${START_H}:00-${END_H}:00 $TZ_WINDOW")
+fi
+
+if [ ! -f "$PROM" ] || [ $(( now - $(stat -c %Y "$PROM") )) -gt 120 ]; then
+  blockers+=("llama.prom missing or stale: busy state unknown")
+else
+  grep -q '^llm_mode{mode="normal"} 1' "$PROM" ||
+    blockers+=("card not in normal mode")
+  busy=$(awk '/^llamacpp:requests_processing\{/ {s += $2} END {print s+0}' \
+    "$PROM")
+  [ "$busy" = 0 ] || blockers+=("$busy request(s) in flight")
+  if grep -q '^sd_busy 1' "$PROM"; then
+    blockers+=("sd-server generating")
+  fi
+fi
+
+[ "$quiet" -ge "$QUIET_MIN" ] ||
+  blockers+=("llama active ${quiet} min ago (need ${QUIET_MIN})")
+
+for p in /proc/[0-9]*; do
+  # Captured, not piped into grep -q: under pipefail an early grep exit
+  # SIGPIPEs ls and would skip a real GPU holder.
+  fds=$(ls -l "$p/fd" 2>/dev/null || true)
+  case "$fds" in *"/dev/dri/render"*) ;; *) continue ;; esac
+  unit=$(grep -o '[A-Za-z0-9@._-]*\.\(service\|scope\)$' "$p/cgroup" \
+    2>/dev/null | head -n1 || true)
+  case "$ALLOWED_UNITS" in
+    *" $unit "*) ;;
+    *) blockers+=("GPU held by $(cat "$p/comm" 2>/dev/null) (${unit:-?})") ;;
+  esac
+done
+
+if [ "${#blockers[@]}" -gt 0 ]; then
+  metrics 1 1
+  echo "llm-reboot: reboot required, held back:"
+  printf '  - %s\n' "${blockers[@]}"
+  exit 0
+fi
+
+metrics 1 0
+echo "llm-reboot: reboot required and the card is idle: rebooting" \
+  "($(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null))"
+[ "$dry" = 1 ] && { echo "llm-reboot: --dry-run, not rebooting"; exit 0; }
+systemctl reboot

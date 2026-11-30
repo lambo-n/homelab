@@ -9,6 +9,7 @@ resources:
   - ../../apps/cert-manager
   - ../../apps/cnpg-system
   - ../../apps/infisical
+  - ../../apps/kured
   - ../../apps/observability
   - ../../apps/reloader
   - ../../apps/search

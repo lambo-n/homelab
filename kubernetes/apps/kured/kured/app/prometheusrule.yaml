@@ -1,0 +1,30 @@
+---
+# kured_reboot_required is 1 on a node whose /var/run/reboot-required exists.
+# With a nightly window, two days pending means kured has missed at least two
+# windows: a stuck drain, a held lock, or the window never coming round.
+# A power cycle reboots the node and clears the sentinel, so a cluster that is
+# off overnight does not trip this.
+#
+# VERIFY THIS RULE RETURNS SERIES once deployed:
+#   kured_reboot_required
+# must list one series per k3s node (node="k3s-control", ...).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kured
+  namespace: kured
+spec:
+  groups:
+    - name: kured
+      rules:
+        - alert: NodeRebootPending
+          expr: kured_reboot_required > 0
+          for: 2d
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.node }} has needed a reboot for 2 days"
+            description: >-
+              unattended-upgrades installed something that needs a reboot and
+              kured has not done it. Check `kubectl -n kured logs ds/kured`
+              for a drain timeout or a held lock.

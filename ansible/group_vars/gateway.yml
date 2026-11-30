@@ -1,0 +1,6 @@
+---
+# Tailscale's own repo, so a Tailscale security release (e.g. the Tailworm
+# fixes, TS-2026-014..017) installs within a day. Values from
+# `apt-cache policy` on the gateway: o=Tailscale, n=noble.
+unattended_extra_origins:
+  - "origin=Tailscale,codename=${distro_codename}"

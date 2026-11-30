@@ -683,6 +683,64 @@ image's stage breakdown. The *Model: flux2-dev* row shows loaded / idle /
 busy, seconds per sampling step (from step 2; step 1 also builds the graph),
 prompt-encoding time, images per 24 h and the last image's wall time.
 
+### Reboots
+
+unattended-upgrades installs Ubuntu's kernel and security updates on this VM
+daily (the Intel GPU repos are not in its origins and move by hand). kured
+doesn't reach it, since it isn't a k3s node, so `scripts/llm/llm-reboot`
+does the reboot, from `llm-reboot.timer` every 10 minutes. It reboots only when
+**all** of these hold, and otherwise logs why not:
+
+| Condition | Why |
+|---|---|
+| `/var/run/reboot-required` exists | something installed needs it |
+| 03:00–06:00 `America/Los_Angeles` | the VM itself runs on UTC |
+| `llm_mode{mode="normal"} 1` in `llama.prom` | agent, heretic, image and music modes are deliberate; a reboot would drop back to normal |
+| only `llama-fast`, `llama-router` and `whisper-server` hold `/dev/dri/render*` | a job started from a login (a benchmark, `music-instrument-gen`, a test build) or `sd-server` blocks it |
+| no `llamacpp:requests_processing`, and the token counters unchanged for 30 min | catches an agent run pausing between turns |
+| `llama.prom` under 2 minutes old | stale means the busy signals are unknown, so it waits |
+
+Install (from `~/homelab/scripts/llm` on the dev VM):
+
+```bash
+scp llm-reboot llm-reboot.service llm-reboot.timer llm:/tmp/
+```
+```bash
+ssh llm sudo install -m 755 /tmp/llm-reboot /usr/local/sbin/
+```
+```bash
+ssh llm sudo install -m 644 /tmp/llm-reboot.service \
+  /tmp/llm-reboot.timer /etc/systemd/system/
+```
+```bash
+ssh llm sudo systemctl daemon-reload
+```
+```bash
+ssh llm sudo systemctl enable --now llm-reboot.timer
+```
+
+`LlmRebootPending` (`kubernetes/apps/observability/llm-vm/`) fires after three
+days of `node_reboot_required 1`, which the stock apt textfile collector
+writes. The script's own `llm_reboot_blocked` sits beside it in
+`llm-reboot.prom`.
+
+> ⚠️ **A mode left on for days holds every kernel update back.** That is the
+> intent, not a fault: `sudo llm-mode normal` when the job is done, and the
+> next window takes it.
+
+> ⚠️ **After a reboot onto a new HWE kernel, check the card came back.**
+> `xe` and the GuC override in `/lib/firmware/updates/` don't depend on the
+> kernel version, but a new kernel is still the riskiest change this VM takes.
+
+**Checking it**
+
+| Check | Healthy |
+|---|---|
+| `ssh llm sudo llm-reboot --dry-run` | `no reboot required`, or a list of what's holding it back |
+| `ssh llm systemctl is-enabled llm-reboot.timer` | `enabled` |
+| `ssh llm journalctl -u llm-reboot -n 5` | a run in the last 10 minutes |
+| After a reboot: `ssh llm uname -r` and `sudo llm-mode status` | the newest installed kernel; fast, router and whisper `active` |
+
 ---
 
 ## Related

@@ -1,0 +1,13 @@
+// Managed by homelab/ansible (roles/unattended-upgrades). Edits here are
+// overwritten on the next apply.
+//
+// Appends to the stock 50unattended-upgrades lists; it does not replace them.
+Unattended-Upgrade::Origins-Pattern {
+{% for o in unattended_extra_origins %}
+        "{{ o }}";
+{% endfor %}
+};
+
+// Never reboot from here. k3s nodes are rebooted by kured (drained, one at
+// a time); an LXC has no kernel of its own to reboot into.
+Unattended-Upgrade::Automatic-Reboot "false";

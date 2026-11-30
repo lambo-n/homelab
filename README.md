@@ -225,10 +225,13 @@ in the *Guests* table before it is set.
   WinRM are closed, and the tailnet policy grants nothing on `.108`. The
   Proxmox console (`:8006`, which the tailnet does grant) is the way in,
   from the LAN or a tailnet device.
-- **SSH from the dev VM to guests is one-way** (2026-09-17). Its own key,
+- **SSH from the dev VM to guests is one-way.** Its own key,
   `~/.ssh/id_ed25519_homelab`, is in `authorized_keys` on `llm` and the three k3s
-  nodes, pinned with `from="192.168.50.103"`. No guest holds a key the dev VM
-  accepts, and the Proxmox host is deliberately not included.
+  nodes, pinned with `from="192.168.50.103"`, and on `tailscale-gateway` as
+  root with `from="192.168.50.103",restrict` for Ansible
+  ([`scripts/gateway-ansible-key.sh`](scripts/gateway-ansible-key.sh)). No
+  guest holds a key the dev VM accepts. The Proxmox host takes a separate key,
+  `id_ed25519_pve-hostconfig` ([`ansible/README.md`](ansible/README.md)).
 
 ---
 
@@ -314,7 +317,7 @@ diffs. Flux decrypts at apply time using an in-cluster key. This is what makes a
 cold start need no network beyond GitHub.
 → `.sops.yaml`, `*.sops.yaml`, `age.key` (gitignored)
 
-**Infisical** `v0.11.11` — system of record for the *other* class of secret: the
+**Infisical** `v0.11.19` — system of record for the *other* class of secret: the
 ones that must stay byte-identical between this cluster and two Cloudflare Worker
 environments. The operator materialises them into Kubernetes Secrets.
 → `kubernetes/apps/infisical/`, `kubernetes/apps/sunfire/infisical/`
@@ -329,6 +332,26 @@ references changes. This is a **correctness** component, not a convenience: env
 vars from a `secretKeyRef` are read once at container start, so without it a
 rotated secret reports success everywhere and changes nothing.
 → `kubernetes/apps/reloader/`
+
+### Patching
+
+**unattended-upgrades** — every Ubuntu guest installs updates from Ubuntu's
+release and `-security` pockets daily, on its own, as root. Tailscale's repo is
+added on `tailscale-gateway` only, so a Tailscale security release lands within
+a day. Third-party repos elsewhere (the Intel GPU stack on `llm`) are left out
+and updated by hand. On `tailscale-gateway` the policy is set by Ansible; the
+others run Ubuntu's defaults.
+→ `ansible/roles/unattended-upgrades/`, `GITOPS.md` → *kured + unattended-upgrades*
+
+**kured** — reboots a k3s node when `/var/run/reboot-required` appears: cordon,
+drain, reboot, uncordon, one node at a time, 03:00–06:00 Pacific. The CNPG
+Postgres pods are left out of the drain; the reboot stops them cleanly.
+→ `kubernetes/apps/kured/`
+
+**llm-reboot** — the same job for `llm`, which is outside the cluster: a timer
+on the VM reboots it in the same window, and only when the card is idle and in
+normal mode, so a long GPU job is never cut off.
+→ `scripts/llm/llm-reboot`, `GPU-VM.md` → *Reboots*
 
 ### Data
 
@@ -349,7 +372,7 @@ takes a daily base backup into MinIO. Proven by a restore drill, not by the
 backups reporting success.
 → `kubernetes/apps/cnpg-system/plugin-barman-cloud/`
 
-**offsite-backup** — restic `0.19.1` in a CronJob: a monthly, encrypted copy of
+**offsite-backup** — restic `0.20.0` in a CronJob: a monthly, encrypted copy of
 the `sunfire` database (`pg_dump`) and every guide image to **Backblaze B2**. It
 checks every 6 hours and only runs once the newest snapshot is 30+ days old, so
 a powered-off cluster delays a month rather than skipping it. Restore-tested,
@@ -361,13 +384,13 @@ Postgres driver. Reads `postgres-cnpg-rw`. Authenticates callers with a JWT whos
 signing key is the one secret shared with Cloudflare.
 → `kubernetes/apps/sunfire/postgrest/`
 
-**cert-manager** `v1.21.2` — present **only** because the barman plugin hard-requires
+**cert-manager** `v1.21.3` — present **only** because the barman plugin hard-requires
 it for its internal mTLS. It issues nothing else; there is no `ClusterIssuer`.
 → `kubernetes/apps/cert-manager/`
 
 ### Networking
 
-**cloudflared** `2026.10.0` — an outbound-only tunnel to the Cloudflare edge. Since
+**cloudflared** `2026.11.2` — an outbound-only tunnel to the Cloudflare edge. Since
 2026-09-04 it is **locally managed**: the ingress map is a ConfigMap in this repo,
 not a dashboard setting.
 → `kubernetes/apps/sunfire/cloudflared/`
@@ -378,7 +401,7 @@ klipper LoadBalancer on `:8123` directly. Any future LAN-only UI goes here rathe
 than on the tunnel.
 → ships with k3s, not managed here
 
-**OpenTofu** `1.13.2` — declares the two Cloudflare DNS records and all six
+**OpenTofu** `1.13.10` — declares the two Cloudflare DNS records and all six
 Proxmox guests. Runs **by hand from the dev VM, never from inside the cluster** —
 a reconciler that can delete the VMs it runs on is the failure mode this whole
 layer split exists to avoid.
@@ -386,8 +409,8 @@ layer split exists to avoid.
 
 ### Observability
 
-**kube-prometheus-stack** chart `92.8.0` — Prometheus `v3.15.0`, Alertmanager
-`v0.34.1`, Grafana `13.2.4`, node-exporter and kube-state-metrics. 30 scrape
+**kube-prometheus-stack** chart `93.11.1` — Prometheus `v3.16.0`, Alertmanager
+`v0.35.1`, Grafana `13.3.2`, node-exporter and kube-state-metrics. 30 scrape
 targets, 242 rules (156 alerting). Alerts fire and are visible; nothing is pushed anywhere,
 deliberately.
 → `kubernetes/apps/observability/kube-prometheus-stack/`
@@ -448,6 +471,7 @@ Which tool owns what, and why Flux does not own everything:
 | Layer | Tool | Why not Flux |
 |---|---|---|
 | PVE host config — ZFS, network, NFS exports, packages | Ansible / manual | No declarative API; Flux cannot reach it |
+| Guest OS packages — unattended-upgrades policy (`tailscale-gateway`; the rest run Ubuntu's defaults) | Ansible, run by hand | The guests apply updates themselves; only the policy is pushed |
 | k3s node settings — kubelet image-GC thresholds (`/etc/rancher/k3s/config.yaml` on the workers) | Manual | Per-node file; Flux cannot reach it |
 | VM and LXC lifecycle | OpenTofu + `bpg/proxmox` | Must survive the cluster being down |
 | k3s workloads | **Flux** | This is what Flux is for |
@@ -468,6 +492,7 @@ kubernetes/apps/
   │     ├── cloudnative-pg/       CNPG operator
   │     └── plugin-barman-cloud/  backup plugin (must share the operator's namespace)
   ├── infisical/          Infisical Operator
+  ├── kured/              reboots k3s nodes after kernel updates, drained, one at a time
   ├── observability/
   │     ├── kube-prometheus-stack/  Prometheus, Alertmanager, Grafana, exporters
   │     ├── flux-monitoring/        PodMonitors, Flux alerts, Flux dashboards
@@ -502,6 +527,7 @@ scripts/                  bootstrap scripts (tunnel, MinIO accounts, Infisical s
                           the `llm` CLI's `web_search`/`fetch_url`/`ocr_url`/`run_python` tools (`llm/tools/`),
                           and `transcribe-remote.sh` (the off-LAN client for `kubernetes/apps/transcribe`)
 tofu/                     proxmox/ guests + cloudflare/ DNS, two roots — applied by hand
+ansible/                  PVE host config (sanoid) and the gateway's unattended-upgrades policy — applied by hand
 runbooks/                 repeatable procedures, meant to be re-run (restore drill, snapshot verification)
 archive/                  completed one-time runbooks and superseded designs — history, not live docs
 BACKLOG.md                every open item across this repo, in one place
@@ -523,6 +549,9 @@ flowchart LR
   end
   subgraph ns_infisical["infisical"]
     infisical_secrets_operator["infisical-secrets-operator"]
+  end
+  subgraph ns_kured["kured"]
+    kured["kured"]
   end
   subgraph ns_observability["observability"]
     dev_vm["dev-vm"]
@@ -558,6 +587,7 @@ flowchart LR
   kube_prometheus_stack --> flux_monitoring
   voice_db --> home_assistant
   kube_prometheus_stack --> host_monitoring
+  kube_prometheus_stack --> kured
   kube_prometheus_stack --> llm_vm
   cert_manager --> plugin_barman_cloud
   cloudnative_pg --> plugin_barman_cloud

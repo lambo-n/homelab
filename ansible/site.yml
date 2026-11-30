@@ -4,3 +4,9 @@
   become: false # already connects as root -- see ~/.ssh/config
   roles:
     - sanoid
+
+- name: tailscale-gateway (CTID 100) automatic updates
+  hosts: gateway
+  become: false # connects as root, restricted key -- see ansible/README.md
+  roles:
+    - unattended-upgrades
