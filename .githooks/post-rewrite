@@ -1,0 +1,4 @@
+#!/bin/sh
+# git pull --rebase / git rebase. Amends ($1 = amend) can't change pins.
+[ "$1" = rebase ] || exit 0
+exec "$(dirname "$0")/mise-sync" ORIG_HEAD HEAD

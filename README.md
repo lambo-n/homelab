@@ -301,7 +301,9 @@ GitHub Actions, mise tools, OpenTofu providers. Runs as a self-hosted GitHub Act
 on a daily cron (10:00 UTC) and on any push that changes its own config. **Minor,
 patch and digest bumps automerge; majors always wait for a human** — with two
 exceptions: `kubectl`, whose "minor" spans Kubernetes minors, and 0.x deps, where
-the minor *is* the breaking boundary. Every update opens a PR and waits on CI:
+the minor *is* the breaking boundary. GitHub Actions and mise tools also wait
+3 days after release, so a compromised release has time to be caught before it
+reaches CI or the dev VM. Every update opens a PR and waits on CI:
 every Kustomization is built and every Helm chart rendered at its pinned version,
 on the PR and on the `renovate/**` branch, before Renovate merges it.
 → `.renovaterc.json5`, `.renovate/`, `.github/workflows/`
@@ -436,10 +438,11 @@ the B2 copy above is the only off-site one.
 → [`SANOID.md`](SANOID.md), and host config on `.101`
 
 **mise** — pins the entire toolchain (`kubectl`, `flux`, `helm`, `sops`, `age`,
-`opentofu`, `infisical`) and binds `KUBECONFIG` and `SOPS_AGE_KEY_FILE` so `sops`
-finds its key with no flags. Fixes the version skew that had `kubectl` v1.30
-talking to a v1.35 server.
-→ `mise.toml`
+`opentofu`, `infisical`, `esphome`, `ansible-core`) and binds `KUBECONFIG` and
+`SOPS_AGE_KEY_FILE` so `sops` finds its key with no flags. `kubectl` stays on
+the server's minor. Git hooks in `.githooks/` run `mise install` whenever a
+pull or branch switch changes `mise.toml`.
+→ `mise.toml`, `.githooks/`
 
 ### Layer split
 

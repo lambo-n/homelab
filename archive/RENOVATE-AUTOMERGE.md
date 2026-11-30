@@ -141,3 +141,23 @@
 > pods (`.status.containerStatuses[].imageID`) and mapped back to version tags,
 > so adoption is a no-op rather than a silent upgrade. `kubectl diff` against the
 > cluster shows *only* the four image lines and the four prune annotations.
+
+## 2026-11-30 — release-age cooldown for mise tools
+
+`mise WARN missing:` on every `cd ~/homelab`: Renovate automerged mise pins
+(flux2, infisical, opentofu, uv, esphome) and nothing installed them on the
+dev VM. The fix wanted was automatic installs (`.githooks/`, running `mise
+install` when a pull or switch changes `mise.toml`). Ansible was considered
+and dropped: `ansible-core` is itself a mise tool, and Ansible here only runs
+by hand.
+
+Automatic installs on top of instant automerge would have put a new upstream
+release on the dev VM, next to the kubeconfig and `age.key`, within a day of
+publication. GitHub Actions already had a 3-day `minimumReleaseAge`; mise tools
+had none. The same 3 days now apply to the `mise` manager. Prompted by the
+2026 npm and PyPI worms; `pipx:esphome` is the PyPI exposure.
+
+Hook verified by detaching to `9a91d23` (older pins) with hooks off, then
+switching back with `core.hooksPath=.githooks`: it installed all five missing
+tools and `mise ls --missing` came back empty. A switch between branches with
+the same `mise.toml` printed nothing.

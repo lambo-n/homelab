@@ -1,0 +1,4 @@
+#!/bin/sh
+# git switch / checkout of a branch ($3 = 1); file checkouts are ignored.
+[ "$3" = 1 ] || exit 0
+exec "$(dirname "$0")/mise-sync" "$1" "$2"

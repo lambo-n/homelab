@@ -77,7 +77,9 @@ the doc that describes it.
 2. **Toolchain:** `kubectl`, `flux`, `helm`, `sops`, `age`, `opentofu` and
    `infisical` are pinned by [`mise.toml`](mise.toml) and are on `PATH` via mise
    (activated in `~/.bashrc`). Do not install these system-wide or use the old
-   `kubectl` v1.30.
+   `kubectl` v1.30. `.githooks/` runs `mise install` when a pull or branch
+   switch changes `mise.toml` (`git config core.hooksPath .githooks`, once per
+   clone).
 3. **`kubectl exec` works: use it** for inspection and cluster work, including
    `psql` in the CNPG pod and `mc` in the MinIO pod; the owner expects it. Two
    limits apply:

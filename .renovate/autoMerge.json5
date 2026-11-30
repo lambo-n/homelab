@@ -135,6 +135,18 @@
       minimumReleaseAge: "3 days",
     },
     {
+      // Same cooldown for the dev VM's toolchain. These binaries run where
+      // the kubeconfig and age.key live, and .githooks/ installs a new pin on
+      // the next `git pull`, so a compromised release would otherwise reach
+      // the most sensitive machine here within a day of publication.
+      // pipx:esphome comes from PyPI, the ecosystem the 2026 worms hit.
+      // Renovate >= 42 holds an update with no release timestamp
+      // indefinitely (minimumReleaseAgeBehaviour: timestamp-required).
+      description: "mise tools: 3-day release-age cooldown",
+      matchManagers: ["mise"],
+      minimumReleaseAge: "3 days",
+    },
+    {
       // kubectl is the one dep where Renovate's "minor" is not a safe category:
       // it types 1.35.8 -> 1.37.0 as minor because the major is 1, but that is
       // two Kubernetes minors and outside the supported +/-1 client-to-server

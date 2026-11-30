@@ -1,0 +1,12 @@
+#!/bin/sh
+# Shared by the hooks in this directory: install whatever mise.toml pins that
+# isn't installed yet, but only when mise.toml differs between $1 and $2.
+# Never fails the git operation -- a post-* hook can't undo it anyway, and a
+# broken download should read as a warning, not a failed pull.
+# Enabled per clone with: git config core.hooksPath .githooks
+[ "$1" = "$2" ] && exit 0
+git diff --quiet "$1" "$2" -- mise.toml 2>/dev/null && exit 0
+command -v mise >/dev/null 2>&1 || exit 0
+echo "mise.toml changed: running mise install" >&2
+mise install --yes >&2 || echo "mise install failed; run it by hand" >&2
+exit 0
