@@ -326,7 +326,7 @@ which class goes where.
 | Excluded | `ignorePaths: ["**/*.sops.*"]` — encrypted files are never scanned |
 | Automerge | `.renovate/autoMerge.json5` — **minor/patch/digest automerge for everything; majors never**. Exceptions: `kubectl` (never), 0.x minors (never). GitHub Actions and mise tools wait `minimumReleaseAge: "3 days"`. `automergeType: pr` with **`platformAutomerge: true`**: every update gets a PR, Renovate hands it to GitHub's auto-merge, and GitHub merges it when the required checks go green — decoupled from Renovate's run schedule. `rebaseWhen: conflicted` so queued branches keep their green checks |
 | Pre-merge gate | `.github/workflows/validate-manifests.yaml`, two jobs — **kustomize build** (all 21 Kustomizations + a `ks.yaml` `spec.path` check, offline) and **helm template** (all 6 HelmReleases rendered from their pinned chart versions, via `.github/scripts/render-charts.py`). On `pull_request` and pushes to `main`, **no `paths:` filter**, so a check always exists. Renovate waits for both (no `ignoreTests`) |
-| Bounds | `.renovate/allowedVersions.json5` — Postgres `<=17`, kubectl `~1.35` |
+| Bounds | `.renovate/allowedVersions.json5` — Postgres `<=17`, kubectl `~1.35`, and the `kubernetes-api` datasource **disabled**: manifest `apiVersion`s are never bumped |
 | App | personal GitHub App `homelab-renovate`, **separate from** the org-owned `sunfire-renovate` — org Apps cannot be installed on personal repos, and minutes bill to `lambo-n`'s personal quota |
 
 `image-reflector-controller` and `image-automation-controller` are **not** installed. They would
@@ -342,6 +342,17 @@ already parses Flux `HelmRelease` / `OCIRepository` / `Kustomization` files.
 
 Also: **pin exact Helm chart versions.** A `HelmRelease` with a semver range (`version: "^15.0.0"`)
 auto-upgrades at runtime with no git change — that's drift, and it defeats the point.
+
+> ⚠️ **A manifest `apiVersion` must be one the installed CRD serves, and
+> nothing in CI checks that.** `kustomize build` and `helm template` run
+> offline, so a version the cluster doesn't serve passes every check, merges,
+> and then fails the Kustomization's reconcile (`no matches for kind "Alert" in
+> version …`), leaving it on its last good revision. That is why Renovate's
+> `kubernetes-api` datasource is off: `apiVersion`s change together with the
+> controller upgrade that serves them. Check a change against the live cluster:
+> `kubectl kustomize <app>/app | kubectl apply --dry-run=server -f -`, which
+> must print `(server dry run)` for every object and no `no matches for kind`.
+> History: [`archive/OBSERVABILITY-FINDINGS.md`](archive/OBSERVABILITY-FINDINGS.md).
 
 > **How a Renovate PR merges.** Automerge covers minor/patch/digest for everything and never majors; the carve-outs are `kubectl`, the 3-day cooldown on GitHub Actions and mise tools, and 0.x deps. For a 0.x dep the breaking boundary is the minor, but Renovate types `0.7.1 -> 0.8.0` as *minor*, so a `matchCurrentVersion: "/^0\\./"` rule pins those to manual. Every update is a PR (`automergeType: pr`): a branch automerge bypasses every `pull_request` trigger, and GitGuardian only posts a check on a PR, so secret scanning would never gate it. `platformAutomerge: true` hands the PR to GitHub, which merges it the moment the required checks go green. The `main-required-checks` ruleset requires **kustomize build**, **helm template** and **GitGuardian Security Checks**, and leaves *"require branches to be up to date"* **off**: turning it on would stall every PR behind a rebase. This depends on the Renovate App's "Commit statuses" read permission, and a red required check blocks the merge even for a human merging a major by hand. The repository's *Automatically delete head branches* setting (`delete_branch_on_merge`) is **on**, so GitHub deletes each `renovate/*` branch the moment its PR merges; with it off, every platform-merged branch lingers until Renovate's next run prunes it. Check it with `gh api repos/lambo-n/homelab --jq .delete_branch_on_merge` → `true`.
 >
