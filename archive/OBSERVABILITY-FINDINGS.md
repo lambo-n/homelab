@@ -33,3 +33,23 @@
 > `tofu/README.md`) and a `-refresh-only` apply. That refresh also exposed a `k3s` tag
 > added on the host and the generated `mac_addresses` lists, which were pod veths
 > frozen at import. Both are now fixed in `proxmox-vms.tf`, and the plan is clean.
+
+## 2026-11-30 — flux-monitoring stuck on an unserved apiVersion
+
+Renovate's `kubernetes-api` datasource bumped the Flux notification `Alert`
+and `Provider` from `notification.toolkit.fluxcd.io/v1beta3` to `/v1` on
+2026-11-11 (#268, #269), typed as patches, and automerged both. The cluster's
+Flux v2.9.5 serves those two kinds at `v1beta3` only (`kubectl get crd
+alerts.notification.toolkit.fluxcd.io` → `v1beta3(served=true)`), so every
+`flux-monitoring` reconcile failed with `no matches for kind "Alert" in
+version "notification.toolkit.fluxcd.io/v1"` and the Kustomization stayed on
+`a81b9c7` (2026-11-10). CI passed: `kustomize build` never asks a cluster.
+
+`FluxKustomizationReconciliationfailed` was firing, into the `null`
+receiver, and was noticed on 2026-11-30 while checking Alertmanager after the
+kube-prometheus-stack 94.x upgrade.
+
+Fix: back to `v1beta3`, confirmed with a server-side dry run of the whole app;
+the `kubernetes-api` datasource disabled in `.renovate/allowedVersions.json5`.
+An audit of every `apiVersion`/`kind` in `kubernetes/` and `bootstrap/`
+against the served CRD versions found no other mismatch.

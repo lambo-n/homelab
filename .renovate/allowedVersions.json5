@@ -25,5 +25,21 @@
       matchDepNames: ["kubectl"],
       allowedVersions: "~1.35",
     },
+    {
+      // A manifest's apiVersion is only valid if the CRD installed on the
+      // cluster serves it, which Renovate cannot see: the kubernetes-api
+      // datasource proposes the newest version it knows of, types the bump as
+      // a patch, and automerges it. CI cannot catch it either -- kustomize
+      // build is offline. Notification Alert/Provider went to .../v1 on
+      // 2026-11-11 against a Flux v2.9.5 that serves only v1beta3, and
+      // flux-monitoring failed every reconcile for 19 days.
+      //
+      // apiVersions move with a controller upgrade (Flux, CNPG,
+      // prometheus-operator, cert-manager), in the same change, checked with
+      // `kubectl apply --dry-run=server` against the upgraded cluster.
+      description: "Kubernetes apiVersions: never bump (they track installed CRDs)",
+      matchDatasources: ["kubernetes-api"],
+      enabled: false,
+    },
   ],
 }
