@@ -321,7 +321,7 @@ which class goes where.
 
 | | |
 |---|---|
-| Runner | self-hosted `renovatebot/github-action`, daily cron `0 10 * * *` UTC (3 am PDT), plus `workflow_dispatch` and push-to-`main` on config changes |
+| Runner | self-hosted `renovatebot/github-action`, daily cron `0 10 * * *` UTC (3 am PDT), plus `workflow_dispatch` and push-to-`main` on config changes. One run at a time; a new run **cancels** the one in flight (`cancel-in-progress: true`) |
 | Presets | `.renovaterc.json5` extends `home-operations/renovate-presets#8.1.0` |
 | Excluded | `ignorePaths: ["**/*.sops.*"]` — encrypted files are never scanned |
 | Automerge | `.renovate/autoMerge.json5` — **minor/patch/digest automerge for everything; majors never**. Exceptions: `kubectl` (never), 0.x minors (never). GitHub Actions and mise tools wait `minimumReleaseAge: "3 days"`. `automergeType: pr` with **`platformAutomerge: true`**: every update gets a PR, Renovate hands it to GitHub's auto-merge, and GitHub merges it when the required checks go green — decoupled from Renovate's run schedule. `rebaseWhen: conflicted` so queued branches keep their green checks |
@@ -741,7 +741,7 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 
 | | |
 |---|---|
-| Chart | **93.11.1** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
+| Chart | **94.3.0** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
 | Prometheus | 60s scrape, `retention: 15d`, `retentionSize: 5GiB`, ~79,000 active series, pinned to **k3s-worker1** |
 | Storage | `local-path` — TSDB 8Gi nominal, Grafana 2Gi, Alertmanager 1Gi, all on worker1 |
 | Grafana | LAN-only Traefik Ingress, no host rule (reached by node IP alone); admin password in `grafana-admin.sops.yaml`; Reloader-annotated |
@@ -988,7 +988,7 @@ verification runs): [`archive/TAILSCALE-SUBNET-ROUTE.md`](archive/TAILSCALE-SUBN
 
 | | |
 |---|---|
-| Version | **1.13.10**, pinned in `mise.toml`. State lives on the dev VM and is backed up with it |
+| Version | **1.13.11**, pinned in `mise.toml`. State lives on the dev VM and is backed up with it |
 | Applies | run **by hand from the dev VM, never reconciled from inside the cluster** — see the [scope split](#scope-flux-manages-the-cluster-not-the-hypervisor) |
 | Layout | two roots with separate state: `tofu/proxmox/` and `tofu/cloudflare/`. A plan in one needs no token for the other |
 | Proxmox | `tofu/proxmox/proxmox-vms.tf` (dev, control, two workers) + `tofu/proxmox/proxmox-container.tf` (`tailscale-gateway`, CTID 100). All five carry `prevent_destroy`; every body generated from the live guest with `-generate-config-out`, then reviewed |
@@ -1078,6 +1078,12 @@ a compromised release would land here within a day of publication.
 `pipx:esphome` comes from PyPI, and pipx doesn't pin its dependencies.
 
 ---
+
+> ⚠️ **A Renovate run keeps the config it started with.** A run already in
+> flight when a rule merges acts on the old rules until it ends, which is
+> enough time to open and automerge PRs the new rule would hold back. The
+> workflow's `cancel-in-progress: true` closes that: the config change starts
+> a run, and that run cancels the stale one.
 
 > ⚠️ **Renovate holds an update with no release timestamp forever.** From
 > Renovate 42 the default `minimumReleaseAgeBehaviour` is `timestamp-required`,
