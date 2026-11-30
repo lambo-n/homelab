@@ -1,0 +1,5 @@
+---
+# Extra Unattended-Upgrade::Origins-Pattern entries, on top of Ubuntu's
+# default Allowed-Origins (the release and -security pockets plus ESM).
+# A third-party repo is auto-updated only if it is listed here.
+unattended_extra_origins: []

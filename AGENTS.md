@@ -53,6 +53,7 @@ One directory per app under `kubernetes/apps/`, each `ks.yaml` (a Flux
 | `cert-manager` | present only for the barman plugin's mTLS |
 | `infisical` | Infisical Operator |
 | `reloader` | restarts workloads when their Secrets change |
+| `kured` | reboots k3s nodes after unattended-upgrades installs a kernel, one at a time, 03:00–06:00 Pacific |
 | `transcribe` | A personal mp3-to-text tool, LAN only, calling `wyoming-whisper` on VM 105 |
 | `search` | SearXNG, the metasearch backend for the `web_search` tool the `llm` CLI on VM 105 calls ([`GPU-VM.md`](GPU-VM.md) → *Tool calling*) |
 
@@ -66,7 +67,11 @@ and the inference stack on VM 105 ([`GPU-VM.md`](GPU-VM.md)). Those documents
 *are* the record; do not assume a git change reaches any of them. The dev VM
 reaches VM 105 with `ssh llm` (user `dev`, passwordless `sudo`), so a fix there
 is possible, but it is not in git until you copy it into `scripts/` and update
-the doc that describes it.
+the doc that describes it. `ssh tailscale-gateway` is root on CTID 100 with a
+`restrict`ed key, for the Ansible play in [`ansible/`](ansible/); the k3s
+nodes' `sudo` needs a password this VM doesn't hold. Every Ubuntu guest patches
+itself (unattended-upgrades), and kured and `llm-reboot` do the reboots: see
+`GITOPS.md` → *kured + unattended-upgrades*.
 
 ---
 

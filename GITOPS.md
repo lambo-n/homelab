@@ -34,6 +34,7 @@ Open items and remaining backlog live in [`BACKLOG.md`](BACKLOG.md), not here.
 | CloudNativePG + barman | [↓](#cloudnativepg--plugin-barman-cloud) | The bootstrap still names a Service that no longer exists |
 | cert-manager | [↓](#cert-manager) | Exists only for the barman plugin; no ClusterIssuer |
 | Reloader | [↓](#reloader) | Without it, a rotated Secret reports success and changes nothing |
+| kured + unattended-upgrades | [↓](#kured--unattended-upgrades) | A full drain of `k3s-worker2` never finishes: both Postgres PDBs allow 0 disruptions |
 | cloudflared | [↓](#cloudflared) | `config_src` decides routing — a local file alone does nothing |
 | MinIO | [↓](#minio) | The scoped policy withholds `ListBucket`, so `mc ls` cannot verify it |
 | PostgREST | [↓](#postgrest) | `401` on anonymous is correct, not a fault |
@@ -92,6 +93,7 @@ Layer split:
 | Layer | Tool | Why not Flux |
 |---|---|---|
 | PVE host config (ZFS, network, NFS exports, packages) | Ansible, manual | No declarative API; Flux can't reach it |
+| Guest OS packages (unattended-upgrades policy) | Ansible, manual; the guests update themselves | Not Kubernetes objects; see [kured + unattended-upgrades](#kured--unattended-upgrades) |
 | VM / LXC lifecycle | OpenTofu + `bpg/proxmox` | Must survive the cluster being down |
 | k3s workloads | **Flux** | This is what Flux is for |
 
@@ -256,7 +258,7 @@ the rest of the toolchain.
 | Project | `sunfire-homelab`, id `a47fcb88-5044-463e-a7c6-7119b4f3c89e` |
 | Environments | `Production [prod]`, `Feature [feature]`; `staging` deleted |
 | Auth | A machine identity (Universal Auth). Client ID + secret are the one bootstrap credential, SOPS-encrypted at `kubernetes/apps/sunfire/infisical/app/credentials.sops.yaml`, written by `scripts/infisical-identity-secret.sh` |
-| Operator | chart **0.11.11**, own `infisical` namespace, scoped to `sunfire` |
+| Operator | chart **0.11.19**, own `infisical` namespace, scoped to `sunfire` |
 | Seeding | `scripts/infisical-seed.py --apply` |
 
 > ⚠️ **The environment SLUG is what the CLI and operator key off**, not the
@@ -522,6 +524,69 @@ rollout.
 
 ---
 
+## kured + unattended-upgrades
+
+**Config at a glance**
+
+| | |
+|---|---|
+| Updates | `unattended-upgrades` on every Ubuntu guest, daily via `apt-daily-upgrade.timer`, as root on the guest itself |
+| Origins | Ubuntu's defaults (release, `-security`, ESM) everywhere; plus `origin=Tailscale` on `tailscale-gateway` → `ansible/group_vars/gateway.yml` |
+| Policy | Ansible, run by hand, for `tailscale-gateway` → `ansible/roles/unattended-upgrades/`. The k3s nodes and `llm` run the stock Ubuntu config |
+| Reboots | kured DaemonSet, chart pinned in `kubernetes/apps/kured/kured/app/ocirepository.yaml`; window 03:00–06:00 `America/Los_Angeles`, every day, `concurrency: 1` |
+| Drain | everything except `cnpg.io/cluster` pods; `drainTimeout: 15m`, no `forceReboot` |
+| Alert | `NodeRebootPending`: `kured_reboot_required > 0` for 2 days |
+| Not covered | `llm` is outside the cluster: `scripts/llm/llm-reboot` reboots it, idle-aware, same window (`GPU-VM.md` → *Reboots*). `tailscale-gateway` is an LXC on the host kernel and never needs one |
+
+History: [`archive/PATCHING-SETUP.md`](archive/PATCHING-SETUP.md)
+
+**Why updates are automatic, not pinned.** The goal is that a fix like
+Tailscale 1.104.4 (Tailworm, TS-2026-014..017) installs without anyone acting
+on it. Freezing packages at a version in git would make every security fix
+wait for a person, which is the delay this exists to remove. The supply-chain
+exposure is split by source instead: Ubuntu's archive is signed by Canonical
+and auto-updates; Tailscale's repo auto-updates on the one guest that runs it,
+trusting Tailscale's signing key; the Intel GPU repos on `llm` stay out of
+`Origins-Pattern` and move only by hand. The 2026 worms hit npm and PyPI, not
+apt, and need their own controls.
+
+**Why no passwords are stored.** The k3s nodes' sudo needs a password and the
+dev VM holds none. Nothing here needs one: unattended-upgrades runs as root on
+each node, and kured reboots through its own privileged pod. Ansible reaches
+`tailscale-gateway` as root with a `restrict`ed key and does not touch the k3s
+nodes. Changing their policy would mean typing each node's sudo password at an
+`ansible-playbook` prompt.
+
+> ⚠️ **A full drain of `k3s-worker2` never finishes.** Both Postgres primaries
+> (`postgres-cnpg-1`, `voice-db-1`) run there as single instances, and CNPG
+> gives each a PodDisruptionBudget with **0 allowed disruptions**. So
+> `drainPodSelector: "!cnpg.io/cluster"` leaves them out of the drain, and the
+> reboot stops them: systemd stops k3s, containerd signals the instance manager,
+> Postgres checkpoints. That is the same path `scripts/homelab-shutdown.sh`
+> relies on. Their PVCs are node-local, so evicting them would gain nothing.
+> Expect a few minutes of `db.sunosrs.cc` and Home Assistant history downtime
+> each time `k3s-worker2` reboots.
+
+> ⚠️ **Some other PDB that allows 0 disruptions would stall kured, not break
+> anything.** The drain aborts after 15 minutes, the node is uncordoned, and kured
+> tries again next hour. Two days of that fires `NodeRebootPending`.
+
+> ⚠️ **A cluster that is off overnight never sees the window.** That is fine: a
+> cold boot loads the new kernel and clears the sentinel, which is also why the
+> alert cannot fire from power cycles.
+
+**Checking it**
+
+| Check | Command | Healthy |
+|---|---|---|
+| kured sees every node | `kubectl -n kured get ds kured` | `READY` = 3 |
+| Metric exists (the alert depends on it) | Prometheus: `kured_reboot_required` | one series per k3s node |
+| Gateway allows Tailscale's repo | `ssh tailscale-gateway unattended-upgrade --dry-run --debug 2>&1 \| grep 'Allowed origins'` | ends in `origin=Tailscale,codename=noble` |
+| Updates actually ran | `ssh k3s-worker1 tail -n 2 /var/log/unattended-upgrades/unattended-upgrades.log` | a run within the last day |
+| A reboot actually happened | `kubectl -n kured logs ds/kured \| grep -i reboot` after a window, and `uname -r` on the node | the newest installed kernel |
+
+---
+
 ## cloudflared
 
 **Config at a glance**
@@ -676,7 +741,7 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 
 | | |
 |---|---|
-| Chart | **92.8.0** (appVersion `v0.94.1`), `observability` namespace, no `dependsOn` |
+| Chart | **93.11.1** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
 | Prometheus | 60s scrape, `retention: 15d`, `retentionSize: 5GiB`, ~79,000 active series, pinned to **k3s-worker1** |
 | Storage | `local-path` — TSDB 8Gi nominal, Grafana 2Gi, Alertmanager 1Gi, all on worker1 |
 | Grafana | LAN-only Traefik Ingress, no host rule (reached by node IP alone); admin password in `grafana-admin.sops.yaml`; Reloader-annotated |
@@ -832,6 +897,8 @@ state.
 | Subnet router | advertises **and has approved** `192.168.50.0/24` — `PrimaryRoutes: ["192.168.50.0/24"]` |
 | Tailnet policy | [`tailscale/policy.hujson`](tailscale/policy.hujson) — grants below, default deny |
 | Policy deploy | [`.github/workflows/tailscale-acl.yaml`](.github/workflows/tailscale-acl.yaml): `test` on a PR, `apply` on push to `main`, via `tailscale/gitops-acl-action` and a federated-identity trust credential (`policy_file` scope; secrets `TS_OAUTH_ID`, `TS_AUDIENCE`, `TS_TAILNET`). Console edits are locked (*Settings → Policy file management*) |
+| Tailscale SSH | **off** on the gateway (`tailscale debug prefs` → `"RunSSH": false`). The ProxyJump hop is OpenSSH, so the `ssh` block below grants nothing there |
+| Updates | unattended-upgrades, daily, Ubuntu's pockets plus Tailscale's own repo → [kured + unattended-upgrades](#kured--unattended-upgrades) |
 | SSH session logs | written by a daemon on the gateway, **not** Tailscale's recorder (the policy has no `recorder`), to `/var/log/ts-ssh-records` on the `/archive-pool/ts-ssh-records` bind mount (`archive/STORAGE.md:416-448`, `archive/SAS-RECLAIM.md`) |
 
 **What the subnet route reaches.** Only what the policy grants, from
@@ -921,7 +988,7 @@ verification runs): [`archive/TAILSCALE-SUBNET-ROUTE.md`](archive/TAILSCALE-SUBN
 
 | | |
 |---|---|
-| Version | **1.13.2**, pinned in `mise.toml`. State lives on the dev VM and is backed up with it |
+| Version | **1.13.10**, pinned in `mise.toml`. State lives on the dev VM and is backed up with it |
 | Applies | run **by hand from the dev VM, never reconciled from inside the cluster** — see the [scope split](#scope-flux-manages-the-cluster-not-the-hypervisor) |
 | Layout | two roots with separate state: `tofu/proxmox/` and `tofu/cloudflare/`. A plan in one needs no token for the other |
 | Proxmox | `tofu/proxmox/proxmox-vms.tf` (dev, control, two workers) + `tofu/proxmox/proxmox-container.tf` (`tailscale-gateway`, CTID 100). All five carry `prevent_destroy`; every body generated from the live guest with `-generate-config-out`, then reviewed |

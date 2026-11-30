@@ -1,0 +1,37 @@
+---
+# Daily automatic updates through Ubuntu's own unattended-upgrades, so a fix
+# like Tailscale 1.104.4 lands without anyone acting on it. This role only
+# sets the policy; the guest applies it alone, as root, on apt-daily timers.
+
+- name: Install unattended-upgrades
+  ansible.builtin.apt:
+    name: unattended-upgrades
+    state: present
+    update_cache: true
+
+- name: Turn on the daily apt update and upgrade runs
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+- name: Render the homelab origins and reboot policy
+  ansible.builtin.template:
+    src: 52homelab-unattended.j2
+    dest: /etc/apt/apt.conf.d/52homelab-unattended
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Enable the apt-daily timers
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - apt-daily.timer
+    - apt-daily-upgrade.timer

@@ -1,0 +1,9 @@
+# Install: GPU-VM.md -> Reboots. Triggered by llm-reboot.timer.
+[Unit]
+Description=Reboot onto a new kernel if the GPU is idle and it is 03:00-06:00 Pacific
+After=llama-metrics.service
+
+[Service]
+Type=oneshot
+# root: reads every process's fds (GPU holders) and runs systemctl reboot.
+ExecStart=/usr/local/sbin/llm-reboot

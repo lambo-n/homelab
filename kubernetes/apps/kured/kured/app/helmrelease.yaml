@@ -1,0 +1,53 @@
+---
+# kured (Kubernetes Reboot Daemon). unattended-upgrades on each k3s node
+# installs Ubuntu security updates daily but never reboots, so a new kernel
+# sits installed and unused. kured watches /var/run/reboot-required and, when
+# it appears, cordons, drains, reboots and uncordons the node -- one node at a
+# time, cluster-wide, via a lock on its DaemonSet.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kured
+  namespace: kured
+spec:
+  interval: 1h
+  chartRef:
+    kind: OCIRepository
+    name: kured
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    cleanupOnFail: true
+    remediation:
+      retries: 3
+  values:
+    configuration:
+      # Owner's local night. Outside it a pending reboot just waits; if the
+      # cluster is powered off overnight, the next cold boot loads the new
+      # kernel and clears the sentinel anyway.
+      startTime: "03:00"
+      endTime: "06:00"
+      timeZone: America/Los_Angeles
+      concurrency: 1
+      # Both Postgres primaries (postgres-cnpg-1, voice-db-1) carry CNPG
+      # PodDisruptionBudgets with 0 allowed disruptions -- a single instance
+      # cannot be evicted -- so a full drain of their node never finishes.
+      # Drain everything else and let the reboot stop Postgres: systemd stops
+      # k3s, containerd signals the instance manager, Postgres checkpoints.
+      # That is the same path scripts/homelab-shutdown.sh relies on. Their
+      # PVCs are node-local, so evicting them would gain nothing anyway.
+      drainPodSelector: "!cnpg.io/cluster"
+      # A drain that still hangs (some future PDB) aborts and the node is
+      # uncordoned; it retries next period. No forceReboot.
+      drainTimeout: 15m
+    metrics:
+      create: true
+    service:
+      create: true
+    resources:
+      requests:
+        cpu: 5m
+        memory: 32Mi
+      limits:
+        memory: 128Mi

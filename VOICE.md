@@ -64,6 +64,7 @@ What each component does when something is down:
 | Wi-Fi | The wake word still fires; the pipeline errors and the device returns to listening |
 | Cluster (HA) | The device keeps running (`api.reboot_timeout: 0s`); nothing answers |
 | VM 105 | No STT, so the voice pipeline fails. Known gap — see "Hardware and firmware" |
+| VM 105 rebooting onto a new kernel | The same, for a minute or two plus whisper's ~34 s warm-up. `llm-reboot` does it 03:00–06:00 Pacific, only when the card is idle ([`GPU-VM.md`](GPU-VM.md) → *Reboots*) |
 | `llama-fast` only | HA's built-in intents still handle device commands ("prefer handling commands locally" is on) |
 
 ## Files

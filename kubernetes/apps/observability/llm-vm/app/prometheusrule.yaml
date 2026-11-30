@@ -61,3 +61,18 @@ spec:
               prometheus-node-exporter` on llm names the bad line; it is
               usually a new llama-server metric that scripts/llm/llama-metrics
               doesn't relabel correctly.
+        # node_reboot_required comes from the stock apt textfile collector
+        # (prometheus-node-exporter-apt.timer). llm-reboot reboots only when the
+        # card is idle 03:00-06:00 Pacific, so a few busy nights are normal;
+        # three days means something keeps blocking it, or its timer is off.
+        - alert: LlmRebootPending
+          expr: node_reboot_required{instance="llm", job="scrapeConfig/observability/llm-node"} == 1
+          for: 3d
+          labels:
+            severity: warning
+          annotations:
+            summary: "VM 105 (llm) has needed a reboot for 3 days"
+            description: >-
+              `sudo llm-reboot --dry-run` on llm lists what is holding it back
+              (mode, a GPU job, recent llama activity). `systemctl is-enabled
+              llm-reboot.timer` must say enabled. GPU-VM.md -> Reboots.
