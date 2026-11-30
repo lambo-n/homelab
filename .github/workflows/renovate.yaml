@@ -29,10 +29,16 @@ on:
       - .renovate/**
       - .github/workflows/renovate.yaml
 
-# Never let two Renovate runs touch the repo at once.
+# Never let two Renovate runs touch the repo at once, and let the newest win.
+# Renovate reads its config when a run starts, so a run already going when a
+# config change merges keeps acting on the old rules -- that is how two mise
+# releases skipped the 3-day cooldown minutes after it merged. A config change
+# always starts a run (push paths above), so cancelling the in-flight one makes
+# the new rules take effect at once. Renovate is idempotent: the cancelled
+# run's work is redone by the one that replaced it.
 concurrency:
   group: ${{ github.workflow }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 # Minimal default token; all write access comes from the GitHub App token below.
 permissions:

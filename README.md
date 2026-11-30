@@ -403,7 +403,7 @@ klipper LoadBalancer on `:8123` directly. Any future LAN-only UI goes here rathe
 than on the tunnel.
 → ships with k3s, not managed here
 
-**OpenTofu** `1.13.10` — declares the two Cloudflare DNS records and all six
+**OpenTofu** `1.13.11` — declares the two Cloudflare DNS records and all six
 Proxmox guests. Runs **by hand from the dev VM, never from inside the cluster** —
 a reconciler that can delete the VMs it runs on is the failure mode this whole
 layer split exists to avoid.
@@ -411,7 +411,7 @@ layer split exists to avoid.
 
 ### Observability
 
-**kube-prometheus-stack** chart `93.11.1` — Prometheus `v3.16.0`, Alertmanager
+**kube-prometheus-stack** chart `94.3.0` — Prometheus `v3.16.0`, Alertmanager
 `v0.35.1`, Grafana `13.3.2`, node-exporter and kube-state-metrics. 30 scrape
 targets, 242 rules (156 alerting). Alerts fire and are visible; nothing is pushed anywhere,
 deliberately.

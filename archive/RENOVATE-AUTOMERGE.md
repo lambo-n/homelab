@@ -161,3 +161,24 @@ Hook verified by detaching to `9a91d23` (older pins) with hooks off, then
 switching back with `core.hooksPath=.githooks`: it installed all five missing
 tools and `mise ls --missing` came back empty. A switch between branches with
 the same `mise.toml` printed nothing.
+
+## 2026-11-30 — the cooldown's first minute
+
+The mise cooldown (#344) merged at 19:10:50 UTC. A Renovate run started at
+19:10:01 by the #342 merge (the Renovate action itself) had read its config
+before that, so it opened and automerged **opentofu 1.13.11** (released 4 h
+earlier) and **ansible-core 2.22.1** (12 min earlier) at 19:11, and the new
+`.githooks/` installed both on the next pull. The run started by #344's own
+merge (19:10:53) queued behind it, because the workflow had
+`cancel-in-progress: false`.
+
+Both releases checked out as genuine: ansible-core from a GitHub-verified
+release commit on `ansible/ansible` with a maintainer-published GitHub
+release, PyPI upload 14 s later; opentofu from the `opentofu` org's release
+workflow with cosign and GPG signatures, checksum verified by mise. Neither
+had been run. A debug dry run on the merged config showed the rule loaded
+("mise tools: 3-day release-age cooldown"), with the same mechanism holding
+`renovatebot/github-action` v48.0.1 as pending.
+
+Fix: `cancel-in-progress: true`, so the run a config change starts cancels
+the stale one. 19:10:53 was 8 s before the stale run opened its first PR.
