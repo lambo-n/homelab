@@ -324,7 +324,7 @@ which class goes where.
 | Runner | self-hosted `renovatebot/github-action`, daily cron `0 10 * * *` UTC (3 am PDT), plus `workflow_dispatch` and push-to-`main` on config changes |
 | Presets | `.renovaterc.json5` extends `home-operations/renovate-presets#8.1.0` |
 | Excluded | `ignorePaths: ["**/*.sops.*"]` — encrypted files are never scanned |
-| Automerge | `.renovate/autoMerge.json5` — **minor/patch/digest automerge for everything; majors never**. Exceptions: `kubectl` (never), 0.x minors (never), GitHub Actions (`minimumReleaseAge: "3 days"`). `automergeType: pr` with **`platformAutomerge: true`**: every update gets a PR, Renovate hands it to GitHub's auto-merge, and GitHub merges it when the required checks go green — decoupled from Renovate's run schedule. `rebaseWhen: conflicted` so queued branches keep their green checks |
+| Automerge | `.renovate/autoMerge.json5` — **minor/patch/digest automerge for everything; majors never**. Exceptions: `kubectl` (never), 0.x minors (never). GitHub Actions and mise tools wait `minimumReleaseAge: "3 days"`. `automergeType: pr` with **`platformAutomerge: true`**: every update gets a PR, Renovate hands it to GitHub's auto-merge, and GitHub merges it when the required checks go green — decoupled from Renovate's run schedule. `rebaseWhen: conflicted` so queued branches keep their green checks |
 | Pre-merge gate | `.github/workflows/validate-manifests.yaml`, two jobs — **kustomize build** (all 21 Kustomizations + a `ks.yaml` `spec.path` check, offline) and **helm template** (all 6 HelmReleases rendered from their pinned chart versions, via `.github/scripts/render-charts.py`). On `pull_request` and pushes to `main`, **no `paths:` filter**, so a check always exists. Renovate waits for both (no `ignoreTests`) |
 | Bounds | `.renovate/allowedVersions.json5` — Postgres `<=17`, kubectl `~1.35` |
 | App | personal GitHub App `homelab-renovate`, **separate from** the org-owned `sunfire-renovate` — org Apps cannot be installed on personal repos, and minutes bill to `lambo-n`'s personal quota |
@@ -343,7 +343,7 @@ already parses Flux `HelmRelease` / `OCIRepository` / `Kustomization` files.
 Also: **pin exact Helm chart versions.** A `HelmRelease` with a semver range (`version: "^15.0.0"`)
 auto-upgrades at runtime with no git change — that's drift, and it defeats the point.
 
-> **How a Renovate PR merges.** Automerge covers minor/patch/digest for everything and never majors; the carve-outs are `kubectl`, the GitHub Actions cooldown, and 0.x deps. For a 0.x dep the breaking boundary is the minor, but Renovate types `0.7.1 -> 0.8.0` as *minor*, so a `matchCurrentVersion: "/^0\\./"` rule pins those to manual. Every update is a PR (`automergeType: pr`): a branch automerge bypasses every `pull_request` trigger, and GitGuardian only posts a check on a PR, so secret scanning would never gate it. `platformAutomerge: true` hands the PR to GitHub, which merges it the moment the required checks go green. The `main-required-checks` ruleset requires **kustomize build**, **helm template** and **GitGuardian Security Checks**, and leaves *"require branches to be up to date"* **off**: turning it on would stall every PR behind a rebase. This depends on the Renovate App's "Commit statuses" read permission, and a red required check blocks the merge even for a human merging a major by hand. The repository's *Automatically delete head branches* setting (`delete_branch_on_merge`) is **on**, so GitHub deletes each `renovate/*` branch the moment its PR merges; with it off, every platform-merged branch lingers until Renovate's next run prunes it. Check it with `gh api repos/lambo-n/homelab --jq .delete_branch_on_merge` → `true`.
+> **How a Renovate PR merges.** Automerge covers minor/patch/digest for everything and never majors; the carve-outs are `kubectl`, the 3-day cooldown on GitHub Actions and mise tools, and 0.x deps. For a 0.x dep the breaking boundary is the minor, but Renovate types `0.7.1 -> 0.8.0` as *minor*, so a `matchCurrentVersion: "/^0\\./"` rule pins those to manual. Every update is a PR (`automergeType: pr`): a branch automerge bypasses every `pull_request` trigger, and GitGuardian only posts a check on a PR, so secret scanning would never gate it. `platformAutomerge: true` hands the PR to GitHub, which merges it the moment the required checks go green. The `main-required-checks` ruleset requires **kustomize build**, **helm template** and **GitGuardian Security Checks**, and leaves *"require branches to be up to date"* **off**: turning it on would stall every PR behind a rebase. This depends on the Renovate App's "Commit statuses" read permission, and a red required check blocks the merge even for a human merging a major by hand. The repository's *Automatically delete head branches* setting (`delete_branch_on_merge`) is **on**, so GitHub deletes each `renovate/*` branch the moment its PR merges; with it off, every platform-merged branch lingers until Renovate's next run prunes it. Check it with `gh api repos/lambo-n/homelab --jq .delete_branch_on_merge` → `true`.
 >
 > **What `validate-manifests` checks.** `.github/workflows/validate-manifests.yaml` builds every Kustomization with the mise-pinned `kubectl` and checks that every `ks.yaml` `spec.path` resolves. A second job runs `helm template` over every HelmRelease with the mise-pinned helm and each release's own `spec.values`, resolving the chart the way Flux does (`chartRef` → `OCIRepository` for most, `chart.spec` → `HelmRepository` for infisical). Script: `.github/scripts/render-charts.py`, which exits non-zero on the first chart that fails and prints helm's stderr. A `HelmRelease` points at an `OCIRepository` tag, so a version that doesn't exist, can't be pulled, or breaks against our values is one valid-looking string that `kustomize build` reads without complaint. Neither job talks to the cluster — no kubeconfig, no installed CRDs, no real `Capabilities.APIVersions` — so a chart that renders can still fail to apply, and **a minor chart bump can still roll a live workload, including CNPG's operator and the Postgres pod it manages.** Reconcile-time `wait: true` plus healthChecks stay the last line of defence.
 >
@@ -1063,18 +1063,31 @@ verification runs): [`archive/TAILSCALE-SUBNET-ROUTE.md`](archive/TAILSCALE-SUBN
 
 ## mise
 
-Reference repo uses it for env binding only:
+**Config at a glance**
 
-```toml
-[env]
-KUBECONFIG = "{{config_root}}/kubeconfig"
-SOPS_AGE_KEY_FILE = "{{config_root}}/age.key"
-```
+| | |
+|---|---|
+| Pins | `mise.toml` `[tools]`: the cluster CLIs, `opentofu`, `infisical`, `crane`, `uv`, and `pipx:esphome` / `pipx:ansible-core` |
+| Env | `[env]` binds `KUBECONFIG` and `SOPS_AGE_KEY_FILE` to files in this checkout |
+| Updates | Renovate's `mise` manager (bumps the *first* listed version per tool only), automerged after a **3-day release-age cooldown** → `.renovate/autoMerge.json5` |
+| Install | `.githooks/` runs `mise install` after `git pull` (merge or rebase) and `git switch`, only when `mise.toml` changed. Enabled per clone: `git config core.hooksPath .githooks` |
 
-Also use `[tools]` to pin `kubectl`/`flux`/`helm`/`sops`/`age` — fixes the v1.30/v1.35 skew.
-Renovate has a first-class `mise` manager (updates the *first* listed version per tool only).
+**Why the cooldown.** These binaries run on the dev VM, next to the kubeconfig
+and `age.key`, and the hooks install a new pin on the next pull. Without a wait,
+a compromised release would land here within a day of publication.
+`pipx:esphome` comes from PyPI, and pipx doesn't pin its dependencies.
 
 ---
+
+> ⚠️ **Renovate holds an update with no release timestamp forever.** From
+> Renovate 42 the default `minimumReleaseAgeBehaviour` is `timestamp-required`,
+> so a tool whose datasource reports no release date never clears the
+> cooldown, and nothing says so outside the debug log. A mise tool that never
+> gets a PR is the symptom; the Dependency Dashboard lists it as pending.
+
+> ⚠️ **`mise WARN missing:` on `cd` means the hooks aren't enabled** in this
+> clone (`git config --get core.hooksPath` prints nothing), or an install
+> failed: run `mise install`.
 
 > ⚠️ **Tool pins and `[env]` only apply inside this directory.** Running `sops`
 > or `helm` from `~` or `/tmp` fails with *"No version is set for shim"*, and

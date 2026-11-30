@@ -1,0 +1,3 @@
+#!/bin/sh
+# git pull (merge or fast-forward), git merge.
+exec "$(dirname "$0")/mise-sync" ORIG_HEAD HEAD
