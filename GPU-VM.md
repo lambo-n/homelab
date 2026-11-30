@@ -60,20 +60,25 @@ level with or below the server's chassis fans at every cap tested. The loud,
 high-pitched noise under sustained GPU load is the **host's PSU fans**: two
 800 W redundant supplies whose small fans are run by the PSUs' own firmware,
 not by iDRAC, and which spin up once the extra load heats the PSU compartment
-([`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise)). The GPU
-power cap is the lever on this side of it, because every GPU watt also passes
-through the PSUs:
+([`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise)). Every
+GPU watt also passes through the PSUs, but the GPU power cap **only delays**
+the PSU fans; it doesn't prevent them:
 
-- **The PSU fans** switch on between 180 and 200 W of sustained GPU draw,
-  within seconds of the cap going up, and are louder than the rest of the
-  server put together.
+- **The PSU fans** follow heat built up in the PSU housing, not instantaneous
+  draw. At 180–200 W they come on within seconds to minutes; at lower caps the
+  housing heats more slowly, but under sustained load it still gets there and
+  the fans still come on. Once on, they are louder than the rest of the server
+  put together.
 - **The GPU fan** follows the package temperature, with a firmware cliff near
   **70 °C**: ~1,300–1,900 RPM below it, 3,100–3,650 RPM above. The package
   stays at or below 69 °C up to a 200 W cap, so only the stock 275 W cap
   (`normal`) reaches the cliff (6–25 min of heavy load).
 
 Measured at fixed caps with `gpu-fan-sweep` (`qwen27`, steady load; listening
-rating for the whole server, 1 = inaudible … 5 = unbearable):
+rating for the whole server, 1 = inaudible … 5 = unbearable). Each step
+holds for at most 5 minutes, too short for the PSU housing to heat up at the
+lower caps, so the *Heard* column shows how soon the PSU fans start, not
+whether they do:
 
 | Cap | GPU fan | Package | Generation | Prefill | Heard |
 |---|---|---|---|---|---|
@@ -109,14 +114,14 @@ profile. The profile is independent of the mode: agent mode can run quiet.
 | Profile | Power cap | Clock ceiling | |
 |---|---|---|---|
 | `normal` | 275 W | 2,800 MHz | stock, full speed; the PSU fans run under sustained load |
-| `quiet` | 160 W | 2,800 MHz | PSU fans stay off; ~16% slower generation than `normal` |
+| `quiet` | 160 W | 2,800 MHz | delays the PSU fans, which still come on under long sustained load; ~16% slower generation than `normal` |
 
-`normal` is stock rather than a middle cap because the PSU fans are what's
-audible, and at 180 W they already come on at times: the extra ~10% of
-generation speed is worth more than the difference.
+`normal` is stock rather than a middle cap because no cap keeps the PSU fans
+off, and a middle cap only delays them slightly more than stock does.
+`quiet` buys quiet for shorter bursts of work, not for sustained load.
 
 **`gpu-fan-sweep`** (`scripts/llm/gpu-fan-sweep`) is the listening test that
-chose `quiet`'s cap; rerun it after a PSU, iDRAC cooling, firmware or case change. It loads a router preset (`qwen27` by default), keeps
+chose `quiet`'s cap (use `--hold` for runs long enough to heat the PSU housing); rerun it after a PSU, iDRAC cooling, firmware or case change. It loads a router preset (`qwen27` by default), keeps
 it generating back to back with a ~2k-token uncached prompt, and steps the
 power cap (default 100 → 200 W, up to 5 min each; `--steps 160,180`,
 `--mhz`, `--hold` override) at a fixed clock ceiling.

@@ -69,27 +69,34 @@ and this file is why.
 | | | Source |
 |---|---|---|
 | PSUs | **2 × 800 W redundant**, Liteon, Dell P/N `0C8T2PA04` | `dmidecode -t 39`, 2026-11-24 |
-| Load sharing | both active, equal current (0.80 A each at 120 V, ~192 W total with the GPU idle) | `ipmitool sdr elist`, 2026-11-24 |
-| Chassis fans | 4 populated (`Fan1`–`Fan4`), ~1,320 RPM at idle, 18 °C inlet, 29 °C exhaust | `ipmitool sdr elist`, 2026-11-24 |
+| Load sharing | **Hot Spare on**: PSU 1 carries the load (1.60 A at 120 V, ~192 W with the GPU idle), PSU 2 idles at 0 A | `ipmitool sdr elist`, 2026-11-25 |
+| Chassis fans | 8 populated (`Fan1`–`Fan8`), Fan Redundancy *Fully Redundant*, 1,320–1,440 RPM at idle, 19 °C inlet, 28 °C exhaust | `ipmitool sdr type Fan`, 2026-11-25 |
 
 **The PSU fans are the loudest thing in the server.** Each PSU has a small,
 high-RPM fan that its own firmware drives from its internal temperature and
 load. iDRAC's fan settings don't drive it and IPMI doesn't report its speed.
 The PSUs draw air that has already crossed the chassis, so sustained GPU load
-(above a ~180 W cap; see [`GPU-VM.md`](GPU-VM.md) → *Fan noise and power
-profiles*) heats the compartment until they spin up with a high-pitched
-whine, several times louder than the chassis or GPU fans. The B70's own fan
+heats the PSU housing until they spin up with a high-pitched whine, several
+times louder than the chassis or GPU fans. A lower GPU power cap only delays
+this: the housing heats more slowly but gets there under sustained load (see
+[`GPU-VM.md`](GPU-VM.md) → *Fan noise and power profiles*). The B70's own fan
 is not a noise problem.
 
-The levers, in order of cost: the GPU power cap (`gpu-profile`); a higher
-chassis fan floor in iDRAC (*Configuration → System Settings → Hardware
+The levers, in order of cost: a higher chassis fan floor in iDRAC (*Configuration → System Settings → Hardware
 Settings → Cooling Configuration*, **Minimum Fan Speed in PWM** or **Fan
 Speed Offset**), which cools the PSUs' intake air and trades a low hum for
 the whine; the hot-spare setting (*Power Configuration → Enable Hot Spare*),
 which idles one PSU and loads the other harder, so it can go either way; and
-higher-rated, higher-efficiency PSUs, which shed less heat at the same load.
-Don't touch the fan inside a PSU. Which of these to use is open:
-[`BACKLOG.md`](BACKLOG.md) → *Host*.
+higher-rated, higher-efficiency PSUs, which shed less heat at the same load;
+and swapping the PSU's own fan for a quieter one, which trades airflow for
+noise. That swap risks a fan-fault from the PSU firmware's tach check and
+runs the PSU hotter under load, and its bulk capacitor holds ~400 V DC after
+unplugging. The GPU power cap (`gpu-profile`) only delays the fans.
+
+The chosen fix is the fan swap, done to a pair of identical spare PSUs
+off the server, which then replace both installed units. Until they're in,
+Hot Spare stays on and the 8 chassis fans run at the iDRAC default. The swap
+is tracked in [`BACKLOG.md`](BACKLOG.md) → *Host*.
 
 Checking it, from the dev VM (read-only):
 
@@ -97,11 +104,12 @@ Checking it, from the dev VM (read-only):
 ssh pve-hostconfig ipmitool sdr type "Power Supply"
 ```
 ```bash
-ssh pve-hostconfig "ipmitool sdr elist | grep -E 'Fan[1-4] |Pwr|Current|Temp'"
+ssh pve-hostconfig "ipmitool sdr elist | grep -E 'Fan|Pwr|Current|Temp'"
 ```
 
 Healthy: both PSUs present with no fault; `Current 1` and `Current 2` roughly
-equal (unless hot spare is on); exhaust temperature tracks load.
+equal with Hot Spare off, or one at ~0 A with it on (the current setting); exhaust
+temperature tracks load; `Fan Redundancy` *Fully Redundant*.
 
 ---
 
