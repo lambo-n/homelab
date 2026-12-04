@@ -25,8 +25,8 @@
 
 ## 2026-12-04 — quieter PSU fans fitted
 
-Both PSUs' stock fans (Sunon `VF40281BX-Q734-S9H`, 25.20 W) were replaced with
-Sunon `VF40281BX-D180-S9H` (15.24 W) to cut the noise under GPU load.
+The installed PSUs have Sunon `VF40281BX-D180-S9H` fans (15.24 W) in place of
+the stock Sunon `VF40281BX-Q734-S9H` (25.20 W), to cut the noise under GPU load.
 
 On the first try the fan pins were reversed, and both PSUs logged `Failure
 detected` repeatedly from 03:16 to 03:31 (35 entries). With the pins swapped
@@ -41,5 +41,7 @@ server:
 | 160 W (`quiet`) | 7 min | 336–408 W | 38 °C | off apart from two blips of a few seconds |
 
 PSU 2 slept at idle and woke as soon as the load started, then both shared it
-evenly. Neither run logged a PSU fault. A longer full-power run, to check that
-the weaker fans keep the PSUs cool, was not done.
+evenly. Neither run logged a PSU fault. Both were too short to heat the PSU
+housing fully: with the stock fans, a lower cap only delayed the fans under
+long sustained load. So the 160 W result says they start late, not that they
+never start. A longer run at each cap was not done.
