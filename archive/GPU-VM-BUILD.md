@@ -2449,3 +2449,10 @@ During the runs, a process listing on VM 105 printed one router API key from
 - [x] F5 `llama-fast` + `llama-router` services, presets `qwen27`/`chat`/`qwen27-agent`, `llm-mode` (2026-09-16)
 - [x] F6 LAN consumers — ✅ F6a firewall, ✅ F6b monitoring + cluster key (2026-09-16); ✅ F6c CLI client; ✅ F6d Claude Code via `claude-local`
 - [x] E VM 105 in tofu from creation (no import needed), `tofu plan` → No changes; README, SANOID, HOST-MONITORING, tofu/README updated, smartd monitoring `sde` on the host (2026-09-16).
+
+## 2026-11-21 — boot-time ReBAR resize verified
+
+Closes the open D item in the checklist above. The host booted at 17:28 and
+`gpu-rebar.service` ran the whole sequence unattended: `direct 32 GiB refused`,
+VF BAR 2 released to 0 GiB, 4 GiB, then `BAR 2 is 32768 MiB`, with both functions
+back on `vfio-pci` (`journalctl -u gpu-rebar -b` on the host, read 2026-12-04).

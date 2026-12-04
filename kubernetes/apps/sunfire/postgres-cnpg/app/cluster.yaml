@@ -38,7 +38,7 @@ spec:
     #
     # PREREQUISITE: /var/lib/rancher/k3s/storage on k3s-worker2 must be a mount
     # of the archive-pool/pgdata-worker2 zvol BEFORE this is wired in. Unmounted,
-    # local-path writes to the node's 9.75 GiB root filesystem instead, silently,
+    # local-path writes to the node's 17.83 GiB root filesystem instead, silently,
     # and the first symptom is node-level DiskPressure taking out Postgres,
     # PostgREST and the kubelet's image store together. STORAGE.md installs a
     # chattr +i sentinel and a systemd mount dependency so that fails loudly

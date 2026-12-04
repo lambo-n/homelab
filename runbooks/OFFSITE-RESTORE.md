@@ -48,7 +48,7 @@ spec:
   restartPolicy: Never
   initContainers:
     - name: restore
-      image: docker.io/restic/restic:0.19.1
+      image: docker.io/restic/restic:0.20.0
       command: ["/bin/sh", "-c"]
       args:
         - restic restore latest --tag monthly --include /postgres

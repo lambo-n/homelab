@@ -65,6 +65,21 @@ CLAIMS = [
     ("OpenTofu", "GITOPS.md",
      r"^\| Version \| \*\*([^*]+)\*\*, pinned in `mise.toml`",
      "mise.toml", r"^opentofu\s*=\s*\"([^\"]+)\""),
+    ("PostgREST image", "README.md",
+     r"\*\*PostgREST\*\* `([^`]+)`",
+     "kubernetes/apps/sunfire/postgrest/app/deployment.yaml",
+     r"postgrest/postgrest:([^@\s]+)"),
+    ("Reloader chart", "GITOPS.md",
+     r"chart \*\*([^*]+)\*\* \(appVersion `[^`]+`\), own `reloader`",
+     "kubernetes/apps/reloader/reloader/app/ocirepository.yaml",
+     r"^\s*tag:\s*\"?([^\"\s]+)"),
+    ("Renovate presets", "GITOPS.md",
+     r"renovate-presets#([0-9.]+)",
+     ".renovaterc.json5", r"renovate-presets#([0-9.]+)"),
+    ("restic image", "runbooks/OFFSITE-RESTORE.md",
+     r"restic/restic:([^@\s]+)",
+     "kubernetes/apps/sunfire/offsite-backup/app/cronjob.yaml",
+     r"restic/restic:([^@\s]+)"),
 ]
 
 

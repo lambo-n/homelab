@@ -279,9 +279,9 @@ A failed scrape from the cluster that works from the host itself means
 
 ## Series budget
 
-The host adds about 4,600 series (node-exporter ~3,960, smartctl_exporter
-~640) to Prometheus' ~62,000, about 7%. `retention: 15d` with
-`retentionSize: 4GiB` (`GITOPS.md` → kube-prometheus-stack) absorbs that;
+The host adds about 5,000 series (node-exporter ~4,400, smartctl_exporter
+~640) to Prometheus' ~72,000, about 7%. `retention: 15d` with
+`retentionSize: 5GiB` (`GITOPS.md` → kube-prometheus-stack) absorbs that;
 check `k3s-worker1`'s free disk, not just the series count, before adding
 more.
 

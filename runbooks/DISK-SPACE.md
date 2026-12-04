@@ -14,7 +14,7 @@
 
 | Machine | Disk | What fills it |
 |---|---|---|
-| `k3s-control` (102), `k3s-worker1` (103), `k3s-worker2` (104) | root LV, 10–32 GB | Container images first. Then `local-path` volumes: on worker1 Prometheus, Grafana, Alertmanager and Home Assistant's config; worker2's PGDATA is on its own zvol |
+| `k3s-control` (102), `k3s-worker1` (103), `k3s-worker2` (104) | root LV, 13–32 GB | Container images first. Then `local-path` volumes: on worker1 Prometheus, Grafana, Alertmanager and Home Assistant's config; worker2's PGDATA is on its own zvol |
 | dev VM (101) | root LV, 30 GB | Tool caches (`~/.cache`, mise installs, npm) and `tofu/*/.terraform` |
 | Proxmox `local-lvm` | one thin pool shared by every guest root disk | Blocks a guest wrote once and never gave back. Needs `discard=on` and `fstrim` |
 

@@ -48,18 +48,18 @@ This file is the one place that records the metal.
 
 | | | Source |
 |---|---|---|
-| Proxmox VE | `192.168.50.101` (`pve`) | `README.md:83` |
-| Also runs | NFS server exporting `/archive-pool` | `README.md:84` |
+| Proxmox VE | `192.168.50.101` (`pve`) | `README.md` → *The host* |
+| Also runs | NFS server exporting `/archive-pool` | `README.md` → *The host* |
 | Model | **Dell PowerEdge T550** (15G), BIOS **1.8.2** | `dmidecode`, 2026-09-16 |
 | CPU | **Xeon Silver 4314** @ 2.40 GHz — 1 socket, 32 threads, **1 NUMA node** (`node0` = 0–31) | `lscpu`, 2026-09-16 |
 | Proxmox VE | `pve-manager/9.1.1`, kernel `6.17.2-1-pve` | `pveversion`, 2026-09-16 |
 | Kernel cmdline | `quiet intel_iommu=on iommu=pt pci=realloc,bridge_realloc pci=noiov`, plain GRUB (`/etc/default/grub`, no `grub.d` override). The `pci=` options are presumably left from the 2026-09-15 ReBAR attempts, which the docs had only as "GRUB kernel parameters tried"; **`bridge_realloc` and `noiov` are confirmed no-ops**: `PCI: Unknown option` for both in the 2026-09-16 02:12 boot log. `pci=noats` was added and accepted 2026-09-16 ([`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md) C2a). | `/proc/cmdline`, 2026-09-16 |
 | Platform | Ice Lake generation — `fe:00.x Intel Ice Lake Ubox Registers`, Dell subsystem IDs `1028:*` on every controller | `lspci -nnk`, 2026-09-09 |
-| RAM | **503 GiB total**, 35 GiB used, 467 GiB free | `free -g`, 2026-09-09 |
+| RAM | **503 GiB total**, 124 GiB used, 378 GiB free | `free -g`, 2026-12-04 |
 | Swap | 8 GiB, on `pve-swap` (LVM, on the boot device) | `lsblk`, 2026-09-09 |
 
-RAM committed to guests today is 1 + 32 + 8 + 128 + 128 + 64 = **361 GiB of
-503**, leaving ~142 GiB unallocated. The last 64 is VM 105's, and it is *pinned*
+RAM committed to guests today is 1 + 32 + 8 + 128 + 128 + 64 + 8 = **369 GiB
+of 503**, leaving ~134 GiB unallocated. The 64 is VM 105's, and it is *pinned*
 rather than ballooned, because a passthrough device holds all of a guest's
 memory. Compute is not the scarce resource here and never has been; **disk is**,
 and this file is why.
@@ -237,8 +237,8 @@ before ordering a replacement, these are inferences from the part number:
 | Device | `DELLBOSS VD`, 223.5 GiB, single virtual disk | `lsblk`, 2026-09-09 |
 | Layout | `sda1` 1007K (BIOS boot) · `sda2` 1 GiB `/boot/efi` · `sda3` 222.5 GiB LVM PV | `lsblk`, 2026-09-09 |
 | LVM | `pve-swap` 8 GiB · `pve-root` 65.6 GiB · `pve-data` thin pool 130.2 GiB | `lsblk`, 2026-09-09 |
-| `local-lvm` | 130.2 GiB total, **~57.7 GiB used (44.3%)**, ~72.5 GiB free, 16 GiB unallocated in the VG | `host_lvm_thinpool_*` metrics, 2026-10-11 |
-| `local` (dir, on `pve-root`) | 64.04 GiB total, 7.51 GiB used (11.73%) | `pvesm status`, 2026-09-09 |
+| `local-lvm` | 130.2 GiB total, **47–60% used**: it climbs through the week and drops at each Monday `fstrim`. 16 GiB unallocated in the VG | `host_lvm_thinpool_*` metrics, 15 days to 2026-12-04 |
+| `local` (dir, on `pve-root`) | 64.04 GiB total, ~20 GiB used (33%) | `df -h /`, 2026-12-04 |
 
 Holds every guest root disk except VM 106's: `vm-100` 8 GiB, `vm-101` 32 GiB,
 `vm-102` 15 GiB, `vm-103` 32 GiB, `vm-104` 20 GiB, `vm-105` 32 GiB. VM 105's
@@ -246,11 +246,8 @@ Holds every guest root disk except VM 106's: `vm-100` 8 GiB, `vm-101` 32 GiB,
 (`win11`) has all three of its disks on `sas-pool` through the `sas-vm`
 storage ([`SAS-STORAGE.md`](SAS-STORAGE.md)).
 
-> ⚠️ **`README.md:85` is wrong, twice.** It calls this "LVM-thin on an NVMe
-> RAID1 pair". It is neither NVMe nor an OS-level RAID: it is a **Dell BOSS-S2**
-> card presenting two M.2 **SATA** SSDs as one hardware-mirrored virtual disk.
-> `HARDWARE.md`'s own earlier row ("mdraid, ZFS mirror and hardware RAID are all
-> consistent with the phrase used") resolves to **hardware RAID**.
+> ⚠️ **This is neither NVMe nor an OS-level RAID.** It is a **Dell BOSS-S2** card
+> presenting two M.2 **SATA** SSDs as one hardware-mirrored virtual disk.
 >
 > This matters operationally, not pedantically: **the OS cannot see the member
 > disks.** There is no `/proc/mdstat` entry, no `zpool status`, and `smartctl`
@@ -259,8 +256,8 @@ storage ([`SAS-STORAGE.md`](SAS-STORAGE.md)).
 > ([`HOST-MONITORING.md`](HOST-MONITORING.md): `smartd` long tests, SMART
 > metrics and alerts); this mirror is iDRAC or nothing.
 
-> ⚠️ **A full thin pool breaks every guest at once.** `local-lvm` is shared by all
-> five guests and is overcommitted (the guest disks add up to more than the pool),
+> ⚠️ **A full thin pool breaks every guest at once.** `local-lvm` is shared by
+> six guests and is overcommitted (the guest disks add up to more than the pool),
 > so it only stays healthy while freed space is returned to it: every guest root
 > disk has `discard=on`, so `fstrim` gives blocks back
 > ([`runbooks/DISK-SPACE.md`](runbooks/DISK-SPACE.md)), `pve/data` extends itself

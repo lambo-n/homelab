@@ -152,7 +152,7 @@ change to a disk's `discard` takes effect at the next full VM restart
 |---|---|---|---|---|
 | `tailscale-gateway` | LXC | 100 | `.102` | 1 GiB RAM, 8 GiB disk, unprivileged |
 | `dev` | VM | 101 | `.103` | the workstation this repo lives on |
-| `k3s-control` | VM | 102 | `.104` | 2 vCPU, 8 GiB RAM, 9.75 GiB root |
+| `k3s-control` | VM | 102 | `.104` | 2 vCPU, 8 GiB RAM, 12.94 GiB root |
 | `k3s-worker1` | VM | 103 | `.105` | 4 vCPU, 128 GiB RAM, 30.2 GiB root |
 | `k3s-worker2` | VM | 104 | `.106` | 4 vCPU, 128 GiB RAM, 17.83 GiB root |
 | `llm` | VM | 105 | `.107` | 8 vCPU (`host`), 64 GiB RAM (pinned — passthrough), 32 GiB root, 1400 GiB models disk on `llm-pool`, **Intel Arc Pro B70 passed through whole**. The only guest authored in tofu rather than imported. See [`GPU-VM.md`](GPU-VM.md) |
@@ -319,7 +319,7 @@ diffs. Flux decrypts at apply time using an in-cluster key. This is what makes a
 cold start need no network beyond GitHub.
 → `.sops.yaml`, `*.sops.yaml`, `age.key` (gitignored)
 
-**Infisical** `v0.11.19` — system of record for the *other* class of secret: the
+**Infisical** `v0.11.20` — system of record for the *other* class of secret: the
 ones that must stay byte-identical between this cluster and two Cloudflare Worker
 environments. The operator materialises them into Kubernetes Secrets.
 → `kubernetes/apps/infisical/`, `kubernetes/apps/sunfire/infisical/`
@@ -329,7 +329,7 @@ environments. The operator materialises them into Kubernetes Secrets.
 | Cluster-only | MinIO root, `POSTGRES_PASSWORD`, `PGRST_DB_URI`, tunnel credentials | **SOPS**, in git | Cold boot must not depend on a cloud service |
 | Cross-boundary | `PGRST_JWT_SECRET`, 4× scoped MinIO Worker keys | **Infisical** | One value, three consumers, must never drift |
 
-**Reloader** `v1.4.22` — restarts a workload when a Secret or ConfigMap it
+**Reloader** `v1.4.25` — restarts a workload when a Secret or ConfigMap it
 references changes. This is a **correctness** component, not a convenience: env
 vars from a `secretKeyRef` are read once at container start, so without it a
 rotated secret reports success everywhere and changes nothing.
@@ -363,12 +363,12 @@ Worker authenticates with a scoped service account that deliberately lacks
 `s3:ListBucket`.
 → `kubernetes/apps/sunfire/minio/`
 
-**CloudNativePG** `v1.30.1` operator, running PostgreSQL **16.15** as a
-single-instance `Cluster`. Replaced a hand-rolled Deployment on 2026-09-04. One
-instance, not three — three replicas on one hypervisor is theatre.
+**CloudNativePG** `v1.30.2` operator, running PostgreSQL **16.15** as a
+single-instance `Cluster`. One instance, not three — three replicas on one
+hypervisor is theatre.
 → `kubernetes/apps/cnpg-system/`, `kubernetes/apps/sunfire/postgres-cnpg/`
 
-**plugin-barman-cloud** `v0.15.1` — the CNPG backup plugin (separate from the
+**plugin-barman-cloud** `v0.16.0` — the CNPG backup plugin (separate from the
 operator since barman moved out of `spec.backup`). Archives WAL continuously and
 takes a daily base backup into MinIO. Proven by a restore drill, not by the
 backups reporting success.
@@ -381,7 +381,7 @@ a powered-off cluster delays a month rather than skipping it. Restore-tested,
 not assumed. The restic password is in LastPass as well as SOPS.
 → `kubernetes/apps/sunfire/offsite-backup/`, [`runbooks/OFFSITE-RESTORE.md`](runbooks/OFFSITE-RESTORE.md)
 
-**PostgREST** `v16.2` — turns the database into a REST API so the Worker needs no
+**PostgREST** `v16.6` — turns the database into a REST API so the Worker needs no
 Postgres driver. Reads `postgres-cnpg-rw`. Authenticates callers with a JWT whose
 signing key is the one secret shared with Cloudflare.
 → `kubernetes/apps/sunfire/postgrest/`
@@ -411,9 +411,9 @@ layer split exists to avoid.
 
 ### Observability
 
-**kube-prometheus-stack** chart `94.3.0` — Prometheus `v3.16.0`, Alertmanager
-`v0.35.1`, Grafana `13.3.2`, node-exporter and kube-state-metrics. 30 scrape
-targets, 242 rules (156 alerting). Alerts fire and are visible; nothing is pushed anywhere,
+**kube-prometheus-stack** chart `94.4.1` — Prometheus `v3.16.0`, Alertmanager
+`v0.35.1`, Grafana `13.3.2`, node-exporter and kube-state-metrics. About 30
+scrape targets and 245 rules, two thirds of them alerting. Alerts fire and are visible; nothing is pushed anywhere,
 deliberately.
 → `kubernetes/apps/observability/kube-prometheus-stack/`
 
