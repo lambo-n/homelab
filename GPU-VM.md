@@ -751,7 +751,6 @@ writes. The script's own `llm_reboot_blocked` sits beside it in
 - [`HARDWARE.md`](HARDWARE.md) — the GPU and `llm-pool` in the physical inventory
 - [`VOICE.md`](VOICE.md) — the voice assistant stack (whisper/piper STT-TTS,
   ESPHome, Home Assistant) sharing this VM's GPU alongside `llama-server`
-- [`BACKLOG.md`](BACKLOG.md) — the one open item from this build (verifying the
-  boot-time ReBAR resize across a real host reboot)
+- [`BACKLOG.md`](BACKLOG.md) — open items for this VM
 - `tofu/proxmox/proxmox-llm-vm.tf`, `tofu/README.md` — the VM definition and its token
 - `scripts/llm/` — the services, wrapper scripts and configs referenced above

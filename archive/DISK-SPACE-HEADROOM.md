@@ -530,3 +530,11 @@ worker drains.
   PodDisruptionBudget, so draining worker2 needed `--disable-eviction`.
 - **`k3s-control` was skipped for the kubelet GC setting**: under 1 GB of images,
   and restarting the `k3s` server unit drops the API server briefly.
+
+## 2026-12-04 — `k3s-control` root grown
+
+`k3s-control` was at 76% used (2.3 GiB free) after a 1.5 GiB jump on 2026-12-01,
+the day the nodes rebooted. The likely cause is drained pods landing there and
+pulling their images. Its root LV took the 3.25 GiB left in the volume group
+(`lvextend -r`), giving a 12.94 GiB filesystem with 5.4 GiB free. The kubelet
+image-GC threshold there stays at the default 85%.

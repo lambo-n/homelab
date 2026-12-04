@@ -6,13 +6,6 @@ fuller context lives. Nothing here is blocking day-to-day operation.
 
 ## GPU / LLM VM
 
-- [ ] **Verify the boot-time ReBAR resize across a real host reboot.** The first
-      attempt (2026-09-16) failed at the 32 GiB step; the sequence was fixed in
-      `gpu-rebar.sh` (PR #24) and passed a manual `systemctl restart`, but the
-      *full* boot path (32 GiB refused → 4 GiB → 32 GiB, replayed automatically at
-      boot) has not yet been proven by an actual reboot. Check
-      `journalctl -u gpu-rebar -b` after the next one. See
-      [`GPU-VM.md`](GPU-VM.md) and [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md) → D4.
 - [ ] **Finish and install the int64 `sd-server` build (FLUX.2 edit crash).**
       Large FLUX.2 requests crash the card (`UR_RESULT_ERROR_DEVICE_LOST`) or
       silently corrupt the image. The copy kernels in
@@ -124,7 +117,7 @@ From [`HARDWARE.md`](HARDWARE.md) → "Still unknown":
       [`archive/DISK-SPACE-HEADROOM.md`](archive/DISK-SPACE-HEADROOM.md) (phase C)
       is the fit.
 - [ ] A dedicated data disk for `k3s-worker1` on `archive-pool`, for the TSDB and
-      the other `local-path` volumes. Not needed at ~45% free; do it if the TSDB
+      the other `local-path` volumes. Not needed at ~39% free; do it if the TSDB
       needs more than ~6 GiB (longer retention, Loki) or worker1's `/` falls under
       25% free despite the kubelet image-GC setting. The procedure is phase C of
       [`archive/DISK-SPACE-HEADROOM.md`](archive/DISK-SPACE-HEADROOM.md).

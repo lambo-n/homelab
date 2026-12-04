@@ -258,7 +258,7 @@ the rest of the toolchain.
 | Project | `sunfire-homelab`, id `a47fcb88-5044-463e-a7c6-7119b4f3c89e` |
 | Environments | `Production [prod]`, `Feature [feature]`; `staging` deleted |
 | Auth | A machine identity (Universal Auth). Client ID + secret are the one bootstrap credential, SOPS-encrypted at `kubernetes/apps/sunfire/infisical/app/credentials.sops.yaml`, written by `scripts/infisical-identity-secret.sh` |
-| Operator | chart **0.11.19**, own `infisical` namespace, scoped to `sunfire` |
+| Operator | chart **0.11.20**, own `infisical` namespace, scoped to `sunfire` |
 | Seeding | `scripts/infisical-seed.py --apply` |
 
 > ⚠️ **The environment SLUG is what the CLI and operator key off**, not the
@@ -322,10 +322,10 @@ which class goes where.
 | | |
 |---|---|
 | Runner | self-hosted `renovatebot/github-action`, daily cron `0 10 * * *` UTC (3 am PDT), plus `workflow_dispatch` and push-to-`main` on config changes. One run at a time; a new run **cancels** the one in flight (`cancel-in-progress: true`) |
-| Presets | `.renovaterc.json5` extends `home-operations/renovate-presets#8.1.0` |
+| Presets | `.renovaterc.json5` extends `home-operations/renovate-presets#12.0.0` |
 | Excluded | `ignorePaths: ["**/*.sops.*"]` — encrypted files are never scanned |
 | Automerge | `.renovate/autoMerge.json5` — **minor/patch/digest automerge for everything; majors never**. Exceptions: `kubectl` (never), 0.x minors (never). GitHub Actions and mise tools wait `minimumReleaseAge: "3 days"`. `automergeType: pr` with **`platformAutomerge: true`**: every update gets a PR, Renovate hands it to GitHub's auto-merge, and GitHub merges it when the required checks go green — decoupled from Renovate's run schedule. `rebaseWhen: conflicted` so queued branches keep their green checks |
-| Pre-merge gate | `.github/workflows/validate-manifests.yaml`, two jobs — **kustomize build** (all 21 Kustomizations + a `ks.yaml` `spec.path` check, offline) and **helm template** (all 6 HelmReleases rendered from their pinned chart versions, via `.github/scripts/render-charts.py`). On `pull_request` and pushes to `main`, **no `paths:` filter**, so a check always exists. Renovate waits for both (no `ignoreTests`) |
+| Pre-merge gate | `.github/workflows/validate-manifests.yaml`, two jobs — **kustomize build** (every Kustomization + a `ks.yaml` `spec.path` check, offline) and **helm template** (every HelmRelease rendered from its pinned chart version, via `.github/scripts/render-charts.py`). On `pull_request` and pushes to `main`, **no `paths:` filter**, so a check always exists. Renovate waits for both (no `ignoreTests`) |
 | Bounds | `.renovate/allowedVersions.json5` — Postgres `<=17`, kubectl `~1.35`, and the `kubernetes-api` datasource **disabled**: manifest `apiVersion`s are never bumped |
 | App | personal GitHub App `homelab-renovate`, **separate from** the org-owned `sunfire-renovate` — org Apps cannot be installed on personal repos, and minutes bill to `lambo-n`'s personal quota |
 
@@ -504,9 +504,9 @@ It still skips if a snapshot is under 30 days old. To force past that, lower
 > terminated by Cloudflare at the edge.
 >
 > **Versions are pinned by *chart*, not by app version.** Both CNPG charts move
-> independently of what they carry: `cloudnative-pg` 0.29.0 → operator 1.30.0,
-> `plugin-barman-cloud` 0.7.1 → plugin v0.14.0 (upstream had tagged plugin
-> v0.15.0 with no chart shipping it). The chart is what Flux installs. Also
+> independently of what they carry: a 0.x `cloudnative-pg` chart installs a 1.x
+> operator, and upstream can tag a plugin release that no chart ships yet. The
+> chart is what Flux installs. Also
 > note cert-manager's chart defaults `crds.enabled` to **false** and templates
 > the CRDs behind it, so accepting the default installs an operator with no API.
 
@@ -520,7 +520,7 @@ It still skips if a snapshot is under 30 days old. To force past that, lower
 
 ## Reloader
 
-**Config at a glance** — chart **2.2.18** (appVersion `v1.4.22`), own `reloader`
+**Config at a glance** — chart **2.2.21** (appVersion `v1.4.25`), own `reloader`
 namespace, `watchGlobally: true` with `reloadStrategy: default`, no `dependsOn`.
 Opt-in per workload via `reloader.stakater.com/auto: "true"`. CNPG is deliberately
 **not** covered — the operator watches its own secrets through the `cnpg.io/reload`
@@ -752,8 +752,8 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 
 | | |
 |---|---|
-| Chart | **94.3.0** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
-| Prometheus | 60s scrape, `retention: 15d`, `retentionSize: 5GiB`, ~79,000 active series, pinned to **k3s-worker1** |
+| Chart | **94.4.1** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
+| Prometheus | 60s scrape, `retention: 15d`, `retentionSize: 5GiB`, ~72,000 active series, pinned to **k3s-worker1** |
 | Storage | `local-path` — TSDB 8Gi nominal, Grafana 2Gi, Alertmanager 1Gi, all on worker1 |
 | Grafana | LAN-only Traefik Ingress, no host rule (reached by node IP alone); admin password in `grafana-admin.sops.yaml`; Reloader-annotated |
 | Alerting | Alertmanager on the chart's `null` receiver. Flux alerts on two paths — a notification-controller `Provider`/`Alert`, and a `PrometheusRule` over `flux_resource_info` |
@@ -830,9 +830,9 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 > duration_seconds_bucket` and its `_sli` twin are deliberately kept — the
 > `kubeApiserverBurnrate`/`Histogram`/`Slos` groups are built on them.
 >
-> **`retention: 15d` is the binding limit, not `retentionSize`.** Check: the oldest sample is about 15 days old (time retention drops whole blocks, so a little over), `prometheus_tsdb_time_retentions_total` increases and `prometheus_tsdb_size_retentions_total` stays **0**. The TSDB levels off near 2.5 GB with 60–78k head series, depending on pod churn. Measure through the apiserver service proxy, because the image is distroless (no `wget`, no `sh`).
+> **`retention: 15d` is the binding limit, not `retentionSize`.** Check: the oldest sample is about 15 days old (time retention drops whole blocks, so a little over), `prometheus_tsdb_time_retentions_total` increases and `prometheus_tsdb_size_retentions_total` stays **0**. The TSDB levels off near 2.9 GB with 60–78k head series, depending on pod churn. Measure through the apiserver service proxy, because the image is distroless (no `wget`, no `sh`).
 >
-> **`retentionSize` is 5GiB so that Prometheus's own cap sits well under the node's image-GC and eviction lines.** Kubelet hard eviction is `nodefs.available<5%`, and image garbage collection starts at 65% used on both workers (`image-gc-high-threshold=65` and `image-gc-low-threshold=55`, set in `/etc/rancher/k3s/config.yaml` on each node, outside git). At the 15-day steady state of ~2.7 GB the cap has ~85% headroom; worker1's disk is 32 GB, shared with the image store, which is why it is not larger.
+> **`retentionSize` is 5GiB so that Prometheus's own cap sits well under the node's image-GC and eviction lines.** Kubelet hard eviction is `nodefs.available<5%`, and image garbage collection starts at 65% used on both workers (`image-gc-high-threshold=65` and `image-gc-low-threshold=55`, set in `/etc/rancher/k3s/config.yaml` on each node, outside git). At the 15-day steady state of ~2.9 GB the cap has ~85% headroom; worker1's disk is 32 GB, shared with the image store, which is why it is not larger.
 >
 > ⚠️ **`metricRelabelings` REPLACES the chart's list, it does not extend it.** Helm merges
 > maps and replaces lists, so overriding the key silently discards the chart's own
@@ -853,7 +853,7 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 >    Prometheus, Alertmanager and Grafana are therefore all pinned to `k3s-worker1`, whose
 >    only tenant is MinIO — and MinIO's data is on NFS, so the worst case here is
 >    DiskPressure on one node rather than a dead database.
-> 3. **Worker1's root disk is 30.2 GiB and also holds the image store**, with ~14 GB free.
+> 3. **Worker1's root disk is 30.2 GiB and also holds the image store**, with ~11 GiB free.
 >    Hence `retentionSize`, the 60s scrape interval, and no Thanos. See the retention
 >    note above.
 >
@@ -1063,10 +1063,7 @@ verification runs): [`archive/TAILSCALE-SUBNET-ROUTE.md`](archive/TAILSCALE-SUBN
 > `PROXMOX_VE_API_TOKEN`. `-refresh=false` is still the everyday Proxmox command, because the
 > read-only token cannot refresh the four imported VMs (above), not because of Cloudflare.
 
-> `opentofu` is now pinned in `mise.toml` (1.12.6). Until this phase it is an
-> unused pin — the layer-split table under "Scope" named OpenTofu as the VM
-> lifecycle tool while nothing in the toolchain provided it, so the row described
-> an intention rather than a capability. State lives on this VM and is backed up
+> `opentofu` is pinned in `mise.toml`. State lives on this VM and is backed up
 > with it; **applies are run by hand from here, never reconciled from inside the
 > cluster** — that is the whole point of the [rejection](#explicitly-rejected).
 
@@ -1120,12 +1117,12 @@ a compromised release would land here within a day of publication.
 |---|---|
 | Pool | `archive-pool`: a 3-way mirror, 1.68 TiB (`pvesm status` on `.101`). The two drives the rebuild freed are `llm-pool` and a cold spare ([`HARDWARE.md`](HARDWARE.md)) |
 | PGDATA | a 64 GiB **zvol** on `archive-pool`, attached to `k3s-worker2` as a virtual disk and mounted at `/var/lib/rancher/k3s/storage`, the path `local-path` provisions into |
-| Other VM disks | `local-lvm` (a Dell BOSS-S2 pair of M.2 **SATA** SSDs), except VM 105's models disk on `llm-pool` |
+| Other VM disks | `local-lvm` (a Dell BOSS-S2 pair of M.2 **SATA** SSDs), except VM 105's models disk on `llm-pool`, and the dev VM's `~/.hermes` disk and all of `win11`'s on `sas-pool` |
 | Worker root disks | the OS and the container image store only; no database data lands there |
 | Zvol settings | `volblocksize=8K`, `compression=lz4`, `sync=standard` |
 | Host-side procedure | [`archive/STORAGE.md`](archive/STORAGE.md) |
 
-> ⚠️ **The zvol ties `archive-pool` to `k3s-worker2`.** Destroying, exporting or rebuilding `archive-pool` takes that VM's data disk with it, so pool work requires `k3s-worker2` stopped first. No other guest's disk is on ZFS except VM 105's models disk on `llm-pool`.
+> ⚠️ **The zvol ties `archive-pool` to `k3s-worker2`.** Destroying, exporting or rebuilding `archive-pool` takes that VM's data disk with it, so pool work requires `k3s-worker2` stopped first. No other guest has a disk on `archive-pool`.
 
 > **Why a zvol: not NFS, and not `local-path` on the root disk.** CNPG explicitly discourages NFS for PGDATA (fsync and locking semantics); a zvol is block storage, single-writer by construction, with no network filesystem in the path. `local-path` on the node's root disk would share a filesystem with the OS and the image store, and a bigger shared filesystem is the same absent boundary. On its own block device the device is the ceiling, and on `archive-pool` it sits on the redundant storage that exists for this: a 3-way mirror (two disks of fault tolerance) with sanoid snapshots of PGDATA, against one RAID1 pair and no snapshots on `local-lvm`.
 >
