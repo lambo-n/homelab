@@ -68,28 +68,34 @@ and this file is why.
 
 | | | Source |
 |---|---|---|
-| PSUs | **2 × 800 W redundant**, Liteon, Dell P/N `0C8T2PA04` | `dmidecode -t 39`, 2026-11-24 |
-| Load sharing | both active, equal current (0.80 A each at 120 V, ~192 W total with the GPU idle) | `ipmitool sdr elist`, 2026-11-24 |
-| Chassis fans | 4 populated (`Fan1`–`Fan4`), ~1,320 RPM at idle, 18 °C inlet, 29 °C exhaust | `ipmitool sdr elist`, 2026-11-24 |
+| PSUs | **2 × 800 W redundant**, Liteon, Dell P/N `0C8T2PA04` | `dmidecode -t 39`, 2026-12-04 |
+| PSU fans | Sunon `VF40281BX-D180-S9H`, 12 V, 15.24 W, one per PSU, 2 spares on hand (stock: Sunon `VF40281BX-Q734-S9H`, 12 V, 25.20 W) | fan labels, 2026-12-04 |
+| Load sharing | Hot Spare is on: at idle PSU 2 sleeps (0 A) and PSU 1 carries ~192 W; under load both share evenly (2.2 A each at 504 W) | `ipmitool sdr elist`, 2026-12-04 |
+| Chassis fans | 8 (`Fan1`–`Fan8`), ~1,560 RPM at idle, 21 °C inlet, 31 °C exhaust | `ipmitool sdr elist`, 2026-12-04 |
 
-**The PSU fans are the loudest thing in the server.** Each PSU has a small,
-high-RPM fan that its own firmware drives from its internal temperature and
-load. iDRAC's fan settings don't drive it and IPMI doesn't report its speed.
-The PSUs draw air that has already crossed the chassis, so sustained GPU load
-(above a ~180 W cap; see [`GPU-VM.md`](GPU-VM.md) → *Fan noise and power
-profiles*) heats the compartment until they spin up with a high-pitched
-whine, several times louder than the chassis or GPU fans. The B70's own fan
-is not a noise problem.
+**The PSU fans are the most bothersome noise in the server.** Each PSU has a
+small, high-RPM fan driven by its own firmware, and it is either off or at full
+speed. iDRAC's fan settings don't drive it and IPMI doesn't report its speed.
+They come on within seconds of full GPU load, while the exhaust is still at its
+idle temperature. At the `quiet` GPU profile's 160 W cap they stay off apart
+from occasional blips of a couple of seconds (see [`GPU-VM.md`](GPU-VM.md) →
+*Fan noise and power profiles*). The fitted fans are a good bit quieter than
+the stock ones at full speed, but still bothersome.
 
-The levers, in order of cost: the GPU power cap (`gpu-profile`); a higher
-chassis fan floor in iDRAC (*Configuration → System Settings → Hardware
-Settings → Cooling Configuration*, **Minimum Fan Speed in PWM** or **Fan
-Speed Offset**), which cools the PSUs' intake air and trades a low hum for
-the whine; the hot-spare setting (*Power Configuration → Enable Hot Spare*),
-which idles one PSU and loads the other harder, so it can go either way; and
-higher-rated, higher-efficiency PSUs, which shed less heat at the same load.
-Don't touch the fan inside a PSU. Which of these to use is open:
-[`BACKLOG.md`](BACKLOG.md) → *Host*.
+The lever that works is the GPU power cap (`gpu-profile quiet`). A higher
+chassis fan floor in iDRAC cools the PSUs' intake air, but the fans start while
+that air is still cool, and Hot Spare doesn't keep the second fan off, because
+PSU 2 wakes under load. Higher-rated PSUs might start their fans later:
+[`BACKLOG.md`](BACKLOG.md) → *Host*. History:
+[`archive/HARDWARE-FINDINGS.md`](archive/HARDWARE-FINDINGS.md#2026-12-04--quieter-psu-fans-fitted).
+
+> ⚠️ **The fitted fans draw about 40% less power than stock, so they probably
+> move less air.** IPMI doesn't report the PSUs' internal temperature. Watch the
+> hardware log (below) during long runs on the `normal` GPU profile.
+
+> ⚠️ **The replacement fans' pin order differs from the Dell connector.** With
+> the pins reversed the fan doesn't run and the PSU logs `Failure detected`
+> repeatedly. A PSU also holds a dangerous charge after it is unplugged.
 
 Checking it, from the dev VM (read-only):
 
@@ -97,11 +103,16 @@ Checking it, from the dev VM (read-only):
 ssh pve-hostconfig ipmitool sdr type "Power Supply"
 ```
 ```bash
-ssh pve-hostconfig "ipmitool sdr elist | grep -E 'Fan[1-4] |Pwr|Current|Temp'"
+ssh pve-hostconfig "ipmitool sdr elist | grep -E 'Fan[1-8] |Pwr|Current|Temp'"
 ```
 
-Healthy: both PSUs present with no fault; `Current 1` and `Current 2` roughly
-equal (unless hot spare is on); exhaust temperature tracks load.
+```bash
+ssh pve-hostconfig "ipmitool sel elist | tail -5"
+```
+
+Healthy: both PSUs present with no fault, and no recent `Power Supply Status |
+Failure detected` in the log. `Current 2` is 0 A at idle and roughly equal to
+`Current 1` under load; exhaust temperature tracks load.
 
 ---
 

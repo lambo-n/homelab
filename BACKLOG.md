@@ -80,15 +80,11 @@ custom "Hey Doofus" wake word; the items below are what is left. See [`VOICE.md`
 
 ## Host
 
-- [ ] **Quiet the PSU fans under sustained GPU load.** They are the server's
-      loud, high-pitched noise and switch on above a ~180 W GPU cap. Next:
-      log `ipmitool sdr elist` power and exhaust temperature while
-      `gpu-fan-sweep` runs and note when they start, to learn whether watts or
-      compartment temperature triggers them. Then try, in iDRAC (owner-run), a
-      higher chassis fan floor and hot spare on vs off; PSUs with more headroom
-      if neither is enough. If one works, record it in
-      [`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise) and
-      rerun the sweep, since it may let `gpu-profile` raise `quiet`'s cap.
+- [ ] **Quiet the PSU fans under sustained GPU load.** The `quiet` GPU
+      profile keeps them off apart from brief blips; on `normal` they run at
+      full speed and are still bothersome. Left to decide: PSUs with more
+      headroom, which might start their fans later, or living with `quiet`. See
+      [`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise).
 
 ## Hardware — still unknown
 

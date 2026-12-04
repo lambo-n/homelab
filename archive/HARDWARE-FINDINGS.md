@@ -22,3 +22,24 @@
   reset sequence, no Device-TLB timeouts, `ATSCtl: Enable-` with the VM running,
   and the guest booted ([`archive/GPU-VM-BUILD.md`](GPU-VM-BUILD.md) C2a). Removing that parameter
   brings the lockup back.
+
+## 2026-12-04 — quieter PSU fans fitted
+
+Both PSUs' stock fans (Sunon `VF40281BX-Q734-S9H`, 25.20 W) were replaced with
+Sunon `VF40281BX-D180-S9H` (15.24 W) to cut the noise under GPU load.
+
+On the first try the fan pins were reversed, and both PSUs logged `Failure
+detected` repeatedly from 03:16 to 03:31 (35 entries). With the pins swapped
+the fans ran, iDRAC was all green and nothing more was logged.
+
+Load tests with `qwen27` generating back to back, Hot Spare on, listening at the
+server:
+
+| GPU cap | Length | Host power | Peak exhaust | PSU fans |
+|---|---|---|---|---|
+| 275 W (`normal`) | 5 min | 408–528 W | 44 °C | on within ~15 s and stayed on; a good bit quieter than stock, still bothersome |
+| 160 W (`quiet`) | 7 min | 336–408 W | 38 °C | off apart from two blips of a few seconds |
+
+PSU 2 slept at idle and woke as soon as the load started, then both shared it
+evenly. Neither run logged a PSU fault. A longer full-power run, to check that
+the weaker fans keep the PSUs cool, was not done.

@@ -59,14 +59,13 @@ The B70 (ASRock, a blower card) is not a noise problem: its own fan stays
 level with or below the server's chassis fans at every cap tested. The loud,
 high-pitched noise under sustained GPU load is the **host's PSU fans**: two
 800 W redundant supplies whose small fans are run by the PSUs' own firmware,
-not by iDRAC, and which spin up once the extra load heats the PSU compartment
+not by iDRAC, and which jump to full speed as soon as the load rises
 ([`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise)). The GPU
 power cap is the lever on this side of it, because every GPU watt also passes
 through the PSUs:
 
 - **The PSU fans** switch on between 180 and 200 W of sustained GPU draw,
-  within seconds of the cap going up, and are louder than the rest of the
-  server put together.
+  within seconds of the cap going up, and go straight to full speed.
 - **The GPU fan** follows the package temperature, with a firmware cliff near
   **70 °C**: ~1,300–1,900 RPM below it, 3,100–3,650 RPM above. The package
   stays at or below 69 °C up to a 200 W cap, so only the stock 275 W cap
@@ -82,6 +81,9 @@ rating for the whole server, 1 = inaudible … 5 = unbearable):
 | 180 W | ~2,165 RPM | 68 °C | 16.7 tok/s | ~453 tok/s | 2–4, PSU fans at times |
 | 200 W | ~2,370 RPM | 69 °C | 17.0–17.3 tok/s | ~450 tok/s | 4–5, PSU fans constantly |
 | **275 W** (`normal`, stock) | 3,100+ RPM | 70+ °C | ~18.5 tok/s | ~477 tok/s | PSU fans |
+
+The *Heard* ratings are for the PSUs' stock fans; the replacements fitted now
+are quieter at full speed.
 
 Generation is memory-bound: above 180 W the card gains almost nothing. Below
 140 W it falls off fast (9.3 tok/s at 120 W). The hottest sensor is VRAM
@@ -109,7 +111,7 @@ profile. The profile is independent of the mode: agent mode can run quiet.
 | Profile | Power cap | Clock ceiling | |
 |---|---|---|---|
 | `normal` | 275 W | 2,800 MHz | stock, full speed; the PSU fans run under sustained load |
-| `quiet` | 160 W | 2,800 MHz | PSU fans stay off; ~16% slower generation than `normal` |
+| `quiet` | 160 W | 2,800 MHz | PSU fans stay off apart from brief blips; ~16% slower generation than `normal` |
 
 `normal` is stock rather than a middle cap because the PSU fans are what's
 audible, and at 180 W they already come on at times: the extra ~10% of
