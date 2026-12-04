@@ -139,6 +139,12 @@ jobs:
           fi
           python3 .github/scripts/depgraph.py --check README.md
 
+      # Every preset in scripts/llm/models.ini has to be in the client configs
+      # and GPU-VM.md too (runbooks/ADD-LOCAL-MODEL.md). Needs the PyYAML that
+      # the step above installs.
+      - name: Check LLM presets are wired into every client
+        run: python3 .github/scripts/llm-preset-check.py
+
   helm-template:
     name: helm template
     runs-on: ubuntu-latest

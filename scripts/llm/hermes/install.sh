@@ -33,6 +33,13 @@ install -m 600 "$HERE/config.yaml" "$HERMES_HOME/config.yaml"
 install -m 644 "$HERE/SOUL.md" "$HERMES_HOME/SOUL.md"
 echo "config.yaml and SOUL.md installed in $HERMES_HOME"
 
+# The humanizer skill replaces Hermes' bundled one, which has the session's own
+# model do the rewriting. Hermes' skill sync leaves a changed skill alone.
+install -D -m 644 "$HERE/skills/humanizer/SKILL.md" \
+  "$HERMES_HOME/skills/creative/humanizer/SKILL.md"
+install -D -m 755 "$HERE/../humanize" "$HOME/.local/bin/humanize"
+echo "humanizer skill and the humanize command installed"
+
 if [[ ! -s $KEY ]]; then
   echo "missing $KEY: copy the agents key there (mode 600) before using hermes" >&2
   exit 1

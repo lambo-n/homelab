@@ -48,6 +48,10 @@ providers:
     # without one, Hermes takes heretic as 256,000 and never compacts
     # before the 65,536 window overflows.
     models:
+      qwen27:
+        context_length: 65536
+      chat:
+        context_length: 262144
       heretic:
         context_length: 65536
       heretic-agent:
