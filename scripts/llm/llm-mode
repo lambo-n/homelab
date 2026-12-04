@@ -63,9 +63,15 @@ case "${1:-}" in
       curl -fs -o /dev/null "$U/health" && break
       sleep 1
     done
-    curl -fsS -H @<(hdr) \
-      -H 'Content-Type: application/json' \
-      -d '{"model":"heretic-agent"}' "$U/models/load" >/dev/null
+    # Any request naming heretic-agent loads it, so it may be up already;
+    # /models/load answers 400 for a running model.
+    s=$(curl -fsS -H @<(hdr) "$U/models" \
+      | jq -r '.data[] | select(.id=="heretic-agent") | .status.value')
+    if [ "$s" != loaded ] && [ "$s" != loading ]; then
+      curl -fsS -H @<(hdr) \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"heretic-agent"}' "$U/models/load" >/dev/null
+    fi
     echo "fast and whisper stopped; loading heretic-agent..."
     for i in $(seq 300); do
       s=$(curl -fsS -H @<(hdr) "$U/models" \
