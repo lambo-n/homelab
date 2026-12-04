@@ -33,8 +33,7 @@ fuller context lives. Nothing here is blocking day-to-day operation.
       out of tree today: kernel 7.0 (VM 105's), confirmed on the B60, one
       B70 report, rebuild per kernel update. Waiting on the series to merge,
       or a decision to run the out-of-tree build. Low priority: the B70's fan
-      isn't a noise problem; the host's PSU fans are, and set the `quiet`
-      profile's cap (*Host* below).
+      isn't a noise problem; the host's PSU fans are (*Host* below).
 
 ## Windows 11 VM (106)
 
@@ -80,15 +79,12 @@ custom "Hey Doofus" wake word; the items below are what is left. See [`VOICE.md`
 
 ## Host
 
-- [ ] **Quiet the PSU fans under sustained GPU load.** They are the server's
-      loud, high-pitched noise and switch on above a ~180 W GPU cap. Next:
-      log `ipmitool sdr elist` power and exhaust temperature while
-      `gpu-fan-sweep` runs and note when they start, to learn whether watts or
-      compartment temperature triggers them. Then try, in iDRAC (owner-run), a
-      higher chassis fan floor and hot spare on vs off; PSUs with more headroom
-      if neither is enough. If one works, record it in
-      [`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise) and
-      rerun the sweep, since it may let `gpu-profile` raise `quiet`'s cap.
+- [ ] **Finish checking the quieter PSU fans under long load.** Run
+      `gpu-fan-sweep --hold` for 30+ minutes at 275 W and at 160 W, watching
+      the hardware log for PSU faults and noting when the fans come on. Their
+      lower power suggests less airflow, and the runs so far lasted 5 and 7
+      minutes. Then decide whether Hot Spare goes back off. See
+      [`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise).
 
 ## Hardware — still unknown
 
