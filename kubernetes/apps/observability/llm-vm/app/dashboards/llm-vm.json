@@ -868,7 +868,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "fast is its own service (always on). The router holds one of qwen27 / qwen27-agent / chat at a time; flux2-dev is image mode (sd-server), loaded only while llm-mode image is on. BUSY = a request is being processed. Collected every 15 s by llama-metrics on llm.",
+      "description": "fast is its own service (always on). The router holds one preset at a time; flux2-dev is image mode (sd-server), loaded only while llm-mode image is on. BUSY = a request is being processed. Collected every 15 s by llama-metrics on llm.",
       "gridPos": {
         "h": 5,
         "w": 4,

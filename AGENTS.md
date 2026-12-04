@@ -158,6 +158,13 @@ itself (unattended-upgrades), and kured and `llm-reboot` do the reboots: see
      [`.claude/skills/homelab-docs/SKILL.md`](.claude/skills/homelab-docs/SKILL.md).
      Claude Code loads it as a skill; other agents should read it before
      editing docs.
+9. **A new local model isn't done when it's downloaded.** Adding, renaming,
+   resizing or removing a model on VM 105 means every step in
+   [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md), in the same
+   change: the router preset (beside `fast` and whisper, or alone with an
+   `llm-mode`), Hermes, the `llm` CLI, aider, Grafana and `GPU-VM.md`. Do it
+   without being asked. `.github/scripts/llm-preset-check.py` catches most of
+   what's missed.
 
 ---
 

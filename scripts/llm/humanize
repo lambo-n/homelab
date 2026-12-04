@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Rewrite a draft with the `humanizer` preset on VM 105 (GPU-VM.md).
+
+    humanize draft.txt            # or: cat draft.txt | humanize
+    humanize -n 5 draft.txt       # five versions instead of three
+
+Writes the versions to ~/humanized/, the one that kept the most facts first,
+and lists what each one lost, changed or added so you know where to proofread.
+The text is never passed through another model: that makes it read as AI again.
+
+Loading the preset evicts the router's current one, which loads again on its
+next request. Installed to ~/.local/bin by scripts/llm/hermes/install.sh.
+"""
+import argparse
+import json
+import os
+import pathlib
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+URL = os.environ.get("LLAMA_URL", "http://192.168.50.107:8080")
+KEY = pathlib.Path.home() / ".config/llama/api-key"
+OUT = pathlib.Path.home() / "humanized"
+# The model's window is 8,192 tokens for instruction, draft and rewrite.
+MAX_WORDS = 900
+
+
+def rewrite(text):
+    body = {"model": "humanizer", "max_tokens": 4000,
+            "messages": [{"role": "user", "content": text}]}
+    req = urllib.request.Request(
+        f"{URL}/v1/chat/completions", json.dumps(body).encode(),
+        {"Content-Type": "application/json",
+         "Authorization": f"Bearer {KEY.read_text().strip()}"})
+    for _ in range(3):
+        with urllib.request.urlopen(req, timeout=500) as r:
+            out = json.load(r)["choices"][0]["message"]["content"].strip()
+        # It sometimes answers a short English draft in Chinese.
+        if len(re.findall(r"[一-鿿]", out)) <= len(re.findall(r"[一-鿿]", text)) + 3:
+            break
+    return out
+
+
+def chunks(text):
+    """Split at paragraph breaks into parts the model's window can hold."""
+    parts, words = [[]], 0
+    for p in re.split(r"\n\s*\n", text.strip()):
+        n = len(p.split())
+        if parts[-1] and words + n > MAX_WORDS:
+            parts.append([])
+            words = 0
+        parts[-1].append(p)
+        words += n
+    return ["\n\n".join(p) for p in parts]
+
+
+def plain(s):
+    return s.translate(str.maketrans("“”‘’", "\"\"''"))
+
+
+def numbers(s):
+    s = re.sub(r"(?m)^\s*\d+[.)]\s", "", s)  # list numbering
+    found = set()
+    for n, k in re.findall(r"(\d[\d,.]*\d|\d)\s?([kK]\b)?", s):
+        n = n.replace(",", "")
+        found.add(f"{float(n) * 1000:g}" if k and n.count(".") < 2 else n)
+    return found
+
+
+def check(draft, out):
+    """What a proofreader should look at: (lost, changed quotes, new numbers)."""
+    d, o = plain(draft), plain(out)
+    low = o.lower()
+    names = {w for w in re.findall(r"(?<=[a-z,] )[A-Z][a-z]{2,}", d)}
+    lost = sorted(numbers(d) - numbers(o)) + sorted(w for w in names if w.lower() not in low)
+    quotes = [q for q in re.findall(r'"([^"\n]{3,200})"', d) if q.lower().strip(" .,!?") not in low]
+    return lost, quotes, sorted(numbers(o) - numbers(d))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Rewrite a draft so it reads as human-written.")
+    ap.add_argument("file", nargs="?", help="draft to rewrite (default: stdin)")
+    ap.add_argument("-n", type=int, default=3, help="how many versions (default 3)")
+    a = ap.parse_args()
+    draft = pathlib.Path(a.file).read_text() if a.file else sys.stdin.read()
+    if not draft.strip():
+        sys.exit("humanize: the draft is empty")
+    parts = chunks(draft)
+    if any(len(p.split()) > 2 * MAX_WORDS for p in parts):
+        sys.exit(f"humanize: a paragraph is over {2 * MAX_WORDS} words; break it up first")
+
+    versions = []
+    try:
+        for i in range(a.n):
+            print(f"writing version {i + 1} of {a.n}...", file=sys.stderr, flush=True)
+            out = "\n\n".join(rewrite(p) for p in parts)
+            versions.append((check(draft, out), out))
+    except urllib.error.HTTPError as e:
+        sys.exit(f"humanize: the router answered {e.code}: {e.read()[:300].decode(errors='replace')}")
+    except urllib.error.URLError as e:
+        sys.exit(f"humanize: can't reach {URL} ({e.reason}); is the card in image or music mode?")
+
+    versions.sort(key=lambda v: (len(v[0][0]) + len(v[0][1]), len(v[0][2])))
+    OUT.mkdir(mode=0o700, exist_ok=True)
+    stem = pathlib.Path(a.file).stem if a.file else "draft"
+    stem += time.strftime("-%m%d-%H%M%S")
+    for i, ((lost, quotes, new), out) in enumerate(versions, 1):
+        path = OUT / f"{stem}-{i}.txt"
+        path.write_text(out + "\n")
+        print(f"{i}. {path}  ({len(out.split())} words, draft {len(draft.split())})")
+        for label, items in (("missing or reworded", lost), ("quotes changed", quotes), ("new numbers", new)):
+            if items:
+                print(f"   {label}: {', '.join(items)}")
+
+
+if __name__ == "__main__":
+    main()

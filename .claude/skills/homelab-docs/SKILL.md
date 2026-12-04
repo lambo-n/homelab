@@ -156,6 +156,8 @@ fix it in a follow-up docs pass rather than a permanent silent gap.
 5. A GITOPS.md section if it's a new tool with config worth knowing.
 6. Any version stated in prose → a `CLAIMS` entry.
 
+**Adding a local model** (VM 105): `runbooks/ADD-LOCAL-MODEL.md`, all of it.
+
 **Before committing docs:**
 
 ```bash

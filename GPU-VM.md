@@ -172,13 +172,15 @@ user `llama`, plus an image-generation server that has the card to itself
 | `llama-router.service` | 8080 | preset models below, `--models-max 1` | loads on first request, evicts the previous preset (LRU) |
 | `sd-server.service` + `sd-proxy.service` | 8082 | **FLUX.2-dev**, image mode only | not enabled; `sudo llm-mode image` stops every other model on the card first |
 
-**Router presets**, in `/etc/llama/models.ini`:
+**Router presets**, in `/etc/llama/models.ini`. Adding, renaming or resizing
+one means every step in [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md):
 
 | Preset | Model | Context (beside `fast`) |
 |---|---|---:|
 | `qwen27` | Qwen3.8-27B UD-Q6_K_XL | 65,536 (sized to leave room for `whisper-server` — see [`VOICE.md`](VOICE.md)) |
 | `heretic` | Qwen3.8-27B "Brainwaves HERETIC" NEO-CODER Q6_K (community fine-tune, uncensored), MTP speculative decoding | 65,536 |
 | `chat` | Qwen3.6-35B-A3B UD-Q4_K_XL | 262,144 (full) |
+| `humanizer` | [jialinyyzz/humanizer](https://huggingface.co/jialinyyzz/humanizer) 12B Q8_0, rewrites a draft | 8,192 (its limit) |
 | `qwen27-agent` | Qwen3.8-27B UD-Q6_K_XL, alone, MTP speculative decoding | 163,840 (`sudo llm-mode agent` first — stops `llama-fast`) |
 | `heretic-agent` | the `heretic` GGUF, alone, MTP speculative decoding | 196,608 (`sudo llm-mode heretic` loads it) |
 
@@ -218,6 +220,15 @@ grows the compute buffers.
 | `sudo llm-mode heretic` | `heretic-agent loaded alone` |
 | `curl` `/slots?model=heretic-agent` | `n_ctx` 196608 |
 | `llm_gpu_vram_used_bytes` with it loaded | ≈ 33.5 GB |
+
+**`humanizer` takes a draft and returns a rewrite**, nothing else: send the
+draft as the only user message, with no system prompt (`cat draft.txt | llm -m
+humanizer`). It runs beside `fast` and whisper at about 29 tok/s, with 20 GB on
+the card in total. Hermes can't use it as a session model (8,192 context), so
+its humanizer skill runs `humanize` (`scripts/llm/humanize`), which writes three
+versions to `~/humanized/` and lists what each lost or changed. Proofread them:
+it keeps numbers well, but rewords direct quotes and its English can be rough.
+No other model should touch the result, because AI detectors then flag it.
 
 > ⚠️ **Any request naming another preset evicts it** (`--models-max 1`),
 > including `GET /slots?model=heretic`, which loads the preset it names.
@@ -288,9 +299,10 @@ ports directly.
   (`sas-vm:vm-101-disk-0` on `sas-pool`, ext4 labelled `hermes`, `nofail` in
   `/etc/fstab`), mounted at exactly that path because the venv holds absolute
   paths ([`SAS-STORAGE.md`](SAS-STORAGE.md)). **`scripts/llm/hermes/` is the
-  whole setup**: `config.yaml`, `SOUL.md`, and `install.sh`, which installs the
-  pinned release and copies both into `~/.hermes/` on any Linux machine on the
-  LAN (re-run with `--config-only` after editing either). The config:
+  whole setup**: `config.yaml`, `SOUL.md`, the humanizer skill, and `install.sh`,
+  which installs the pinned release and copies them into `~/.hermes/` on any
+  Linux machine on the LAN (re-run with `--config-only` after editing any of
+  them). The config:
   - every side task (compression, session search, memory review, `/goal`'s
     judge) on whichever preset the session runs: each names the provider but
     no model, so it follows `-m` and `/model`, since a second model would
