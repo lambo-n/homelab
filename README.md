@@ -203,7 +203,7 @@ in the *Guests* table before it is set.
   | Path | What it reaches | Logged? |
   |---|---|---|
   | `ProxyJump` SSH through the gateway | a shell on a guest | yes — `/var/log/ts-ssh-records` |
-  | The subnet route, from a tailnet device running `--accept-routes` | only what [`tailscale/policy.hujson`](tailscale/policy.hujson) grants: PVE `:8006` and Samba `:445`, iDRAC `:443` on `.33`, Traefik `:80` and HA `:8123` on `.104`, and the LLM router `:8080`/`:8082` on `.107`. Everything else is denied | no |
+  | The subnet route, from a tailnet device running `--accept-routes` | only what [`tailscale/policy.hujson`](tailscale/policy.hujson) grants: PVE `:8006` and Samba `:445`, iDRAC `:443` on `.33`, Traefik `:80`, HA `:8123` and SearXNG `:8080` on `.104`, and the LLM router `:8080`/`:8082` on `.107`. Everything else is denied | no |
 
   > ⚠️ **Session logs cover the SSH path only.** A routed request to a granted
   > port opens no SSH session and leaves no log. The policy limits where the
@@ -392,7 +392,7 @@ it for its internal mTLS. It issues nothing else; there is no `ClusterIssuer`.
 
 ### Networking
 
-**cloudflared** `2026.11.2` — an outbound-only tunnel to the Cloudflare edge. Since
+**cloudflared** `2026.12.0` — an outbound-only tunnel to the Cloudflare edge. Since
 2026-09-04 it is **locally managed**: the ingress map is a ConfigMap in this repo,
 not a dashboard setting.
 → `kubernetes/apps/sunfire/cloudflared/`
@@ -411,7 +411,7 @@ layer split exists to avoid.
 
 ### Observability
 
-**kube-prometheus-stack** chart `94.4.1` — Prometheus `v3.16.0`, Alertmanager
+**kube-prometheus-stack** chart `94.5.0` — Prometheus `v3.16.0`, Alertmanager
 `v0.35.1`, Grafana `13.3.2`, node-exporter and kube-state-metrics. About 30
 scrape targets and 245 rules, two thirds of them alerting. Alerts fire and are visible; nothing is pushed anywhere,
 deliberately.
