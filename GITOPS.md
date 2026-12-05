@@ -1087,6 +1087,14 @@ and `age.key`, and the hooks install a new pin on the next pull. Without a wait,
 a compromised release would land here within a day of publication.
 `pipx:esphome` comes from PyPI, and pipx doesn't pin its dependencies.
 
+**Why every pin has a line to itself.** Each tool bump is a separate Renovate
+PR, and git counts edits on adjacent lines as a conflict, so of two neighbouring
+pins bumped the same day, the second PR to merge goes conflicted. Renovate
+(`rebaseWhen: conflicted`) rebases it only on its next daily run. A blank or
+comment line between every two pins in `[tools]` lets both merge cleanly.
+Check: bump two neighbouring pins on two branches off `main` and `git merge`
+them — no conflict.
+
 ---
 
 > ⚠️ **A Renovate run keeps the config it started with.** A run already in

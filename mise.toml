@@ -2,25 +2,40 @@
 # same versions. Renovate's `mise` manager bumps these.
 #
 # kubectl tracks the k3s server minor (v1.35.x) — see GITOPS.md "Known gaps".
+#
+# Keep a blank or comment line between every two pins. Each bump arrives as
+# its own Renovate PR, and git treats edits to adjacent lines as a conflict:
+# whichever PR merges second goes conflicted and waits for the next daily
+# Renovate run to rebase it. One untouched line between pins merges cleanly.
 
 [tools]
 kubectl = "1.35.11"
+
 flux2 = "2.10.1"
+
 helm = "4.3.2"
+
 sops = "3.13.3"
+
 age = "1.4.0"
+
 # Cloud secrets backend. age/sops stay for the in-repo bootstrap layer.
 infisical = "0.45.16"
+
 # Resolves image tag -> digest when pinning; see README "Images".
 crane = "0.22.1"
+
 # Hypervisor + Cloudflare layer (GITOPS.md Phase 6). Runs from this VM by
 # hand -- deliberately NOT reconciled by Flux, see "Scope: Flux manages the
 # cluster, not the hypervisor".
 opentofu = "1.13.11"
+
 # ESPHome firmware for the voice satellite (VOICE.md V3). Compiled and flashed
 # from this VM; uv is the installer mise's pipx backend uses when present.
 uv = "0.13.12"
+
 "pipx:esphome" = "2026.11.2"
+
 # PVE host-config layer (GITOPS.md "Scope: Flux manages the cluster, not the
 # hypervisor"). Runs from this VM by hand against .101 -- deliberately NOT
 # reconciled automatically, same reasoning as opentofu above.
