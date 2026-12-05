@@ -719,14 +719,15 @@ Secret. No `dependsOn` — nothing in-cluster depends on it yet.
 
 It is the metasearch backend for the `web_search` tool the `llm` CLI on VM 105
 calls (`scripts/llm/tools/tools.py`; `GPU-VM.md` → *Tool calling*, which also
-covers `fetch_url`). `search.formats: json` is what that tool consumes; the
-`html` format stays enabled so the instance is also usable from a browser
-directly.
+covers `fetch_url`), and for Hermes Agent's web search on the dev VM, a laptop
+or the home PC (`GPU-VM.md` → *Consumers*). The tailnet policy grants members
+`:8080` on `.104` for that. Both read `search.formats: json`; the `html`
+format stays enabled so the instance is also usable from a browser directly.
 
-> ⚠️ **No auth, LAN-only, no redis.** Same posture as `transcribe-api` — a
-> single caller (the LLM tool harness), not a public instance, so the request
-> limiter that needs redis to back it is left off rather than standing up a
-> redis deployment for one consumer.
+> ⚠️ **No auth, no redis; reachable from the LAN and the tailnet's members.**
+> The callers are the owner's own tools (the `llm` CLI and Hermes), not the
+> public, so the request limiter that needs redis to back it is left off
+> rather than standing up a redis deployment for them.
 
 > ⚠️ **The session key is a SOPS secret even though SearXNG has no login.** A
 > committed `secret_key` is a plaintext secret in a public repo (GitGuardian
@@ -752,7 +753,7 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 
 | | |
 |---|---|
-| Chart | **94.4.1** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
+| Chart | **94.5.0** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
 | Prometheus | 60s scrape, `retention: 15d`, `retentionSize: 5GiB`, ~72,000 active series, pinned to **k3s-worker1** |
 | Storage | `local-path` — TSDB 8Gi nominal, Grafana 2Gi, Alertmanager 1Gi, all on worker1 |
 | Grafana | LAN-only Traefik Ingress, no host rule (reached by node IP alone); admin password in `grafana-admin.sops.yaml`; Reloader-annotated |
@@ -921,7 +922,7 @@ state.
 | gateway `100.75.44.72` `tcp:22` | the `ProxyJump` hop |
 | `192.168.50.101` `tcp:8006`, `tcp:445` | Proxmox UI/API, and the `[data]` Samba share ([`SAS-STORAGE.md`](SAS-STORAGE.md)) |
 | `192.168.50.33` `tcp:443` | iDRAC9 web UI and HTML5 virtual console |
-| `192.168.50.104` `tcp:80`, `tcp:8123` | Traefik (Grafana) and Home Assistant |
+| `192.168.50.104` `tcp:80`, `tcp:8123`, `tcp:8080` | Traefik (Grafana), Home Assistant, and SearXNG for Hermes Agent's web search on a tailnet device ([*searxng*](#searxng)) |
 | `192.168.50.107` `tcp:8080`, `tcp:8082` | the LLM router, for Hermes off the LAN, and image generation (only answers in image mode); API key still required ([`GPU-VM.md`](GPU-VM.md)) |
 | `autogroup:internet` | the exit node |
 
@@ -966,6 +967,7 @@ fish-safe one-liners:
 | `ssh dev 'hostname'` | `dev` |
 | `curl -skI https://192.168.50.101:8006/api2/json/version \| head -1` | any HTTP status (`501` — PVE refuses `HEAD`) |
 | `curl -sI 192.168.50.104 \| head -1` | `302 Found` |
+| `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.104:8080/healthz` | `200` (SearXNG) |
 | `curl -sk -m5 -o /dev/null -w '%{http_code}' https://192.168.50.33/` | any HTTP status (iDRAC answers) |
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8080/v1/models` | `401` |
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8081/v1/models` | `000` |
