@@ -9,6 +9,10 @@ procedure; this is the part of it a machine can check.
 
     python3 .github/scripts/llm-preset-check.py
 
+It also checks that every unit that puts a model on the GPU (ExecStart through
+llama-oneapi) is exempt from needrestart, which would otherwise restart it
+mid-request after a library update.
+
 Exits 1 and names the file to edit. Grafana needs no entry: its model list comes
 from the metrics of whatever presets the router reports.
 """
@@ -25,6 +29,8 @@ HERMES = "scripts/llm/hermes/config.yaml"
 AIDER = "scripts/llm/aider/aider.model.settings.yml"
 MODE = "scripts/llm/llm-mode"
 DOC = "GPU-VM.md"
+NEEDRESTART = "scripts/llm/needrestart-llm.conf"
+UNIT_DIRS = ("scripts/llm", "scripts/voice")
 
 # Hermes refuses a model with a smaller window (MINIMUM_CONTEXT_LENGTH).
 HERMES_MIN_CTX = 64000
@@ -98,6 +104,19 @@ def main():
             err(MODE, f"`llm-mode normal` does not unload `{p}`")
         if f"| `{p}` |" not in doc:
             err(DOC, f"preset `{p}` is missing from the router presets table")
+
+    # needrestart's override_rc keys are Perl regexes; this one is also valid
+    # Python. A unit on the card that it misses gets restarted mid-request.
+    m = re.search(r"\{qr\((.+)\)\}\s*=\s*0;", read(NEEDRESTART))
+    if not m:
+        err(NEEDRESTART, "no override_rc qr(...) = 0 line found")
+    else:
+        exempt = re.compile(m[1])
+        for d in UNIT_DIRS:
+            for unit in sorted((ROOT / d).glob("*.service")):
+                if re.search(r"^ExecStart=\S*llama-oneapi\b", unit.read_text(), re.M) \
+                        and not exempt.search(unit.name):
+                    err(NEEDRESTART, f"`{unit.name}` runs a model and is not exempt")
 
     for path, msg in errors:
         print(f"::error file={path}::{msg}")

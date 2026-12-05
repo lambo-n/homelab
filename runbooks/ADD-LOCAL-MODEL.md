@@ -5,8 +5,8 @@
 > it's done when the last step passes.
 
 `scripts/llm/models.ini` is the list of presets. CI fails a PR that changes it
-without the clients that need to know
-(`.github/scripts/llm-preset-check.py`).
+without the clients that need to know, or that adds a model service needrestart
+would restart (`.github/scripts/llm-preset-check.py`).
 
 | # | What | Where | Checked by CI |
 |---|---|---|:-:|
@@ -18,7 +18,8 @@ without the clients that need to know
 | 6 | `llm` CLI and aider | `scripts/llm/extra-openai-models.yaml`, `scripts/llm/aider/` | ✓ |
 | 7 | Grafana | automatic for router presets | |
 | 8 | Docs | `GPU-VM.md` → *Router presets* | ✓ |
-| 9 | Install and test each client | below | |
+| 9 | Its own service, if the router can't serve it | `scripts/llm/*.service`, `needrestart-llm.conf` | ✓ |
+| 10 | Install and test each client | below | |
 
 ## 1. Download
 
@@ -99,7 +100,33 @@ its own panels.
 
 Add a row to *Router presets* in `GPU-VM.md`, with the measured VRAM and speed.
 
-## 9. Checking it
+## 9. A model the router can't serve
+
+An image, music or speech model runs under its own server binary, so it gets
+its own unit instead of a preset; steps 3, 5 and 6 don't apply. `sd-server`
+(FLUX.2-dev) is the one to copy. Each of these knows the unit by name:
+
+| Where | What to add |
+|---|---|
+| `scripts/llm/<name>.service` | `ExecStart=/usr/local/bin/llama-oneapi …`, not enabled, `Conflicts=` every unit it can't share the card with |
+| `scripts/llm/llm-mode` | a mode that starts it, a line in `status`, and `normal` stopping it |
+| `scripts/llm/needrestart-llm.conf` | the unit in the regex, or a library update restarts it mid-request |
+| `scripts/llm/llm-reboot` | nothing if it runs alone: holding the card already blocks a reboot. If it runs in `normal` mode, add it to `ALLOWED_UNITS` and a busy signal, or it blocks every reboot |
+| `scripts/llm/llama-metrics` | step 7 |
+| `GPU-VM.md` | its own section: install commands, port, how to check it |
+
+CI fails a unit that runs `llama-oneapi` and isn't in
+`needrestart-llm.conf`. Install that file again after editing it:
+
+```bash
+scp scripts/llm/needrestart-llm.conf llm:/tmp/
+```
+```bash
+ssh llm sudo install -m 644 /tmp/needrestart-llm.conf \
+  /etc/needrestart/conf.d/llm.conf
+```
+
+## 10. Checking it
 
 | Command | Healthy |
 |---|---|
@@ -109,3 +136,4 @@ Add a row to *Router presets* in `GPU-VM.md`, with the measured VRAM and speed.
 | `llm_gpu_vram_used_bytes` with it loaded | at least ~0.7 GB below 34.2 GB |
 | Grafana → *LLM VM* → *Model* | the preset is in the list, `LOADED` after a request |
 | `sudo llm-mode normal` after a solo model | `llama-fast ready` |
+| Its own service, after the next library update: `GPU-VM.md` → *Reboots* | under *Service restarts being deferred*, never *Restarting services* |

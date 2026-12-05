@@ -739,6 +739,25 @@ ssh llm sudo systemctl daemon-reload
 ssh llm sudo systemctl enable --now llm-reboot.timer
 ```
 
+**Library updates don't restart the model services.** After an upgrade,
+needrestart restarts whatever still uses the old libraries, which would cut off
+a request in flight. `scripts/llm/needrestart-llm.conf` exempts `llama-fast`,
+`llama-router`, `sd-server`, whisper, Piper and their proxies, so each one
+keeps the old library (OpenSSL included) until it next starts. Install:
+
+```bash
+scp needrestart-llm.conf llm:/tmp/
+```
+```bash
+ssh llm sudo install -m 644 /tmp/needrestart-llm.conf \
+  /etc/needrestart/conf.d/llm.conf
+```
+
+To check it after an upgrade, look in
+`/var/log/unattended-upgrades/unattended-upgrades-dpkg.log`: the model services
+may appear under *Service restarts being deferred*, never under *Restarting
+services*.
+
 `LlmRebootPending` (`kubernetes/apps/observability/llm-vm/`) fires after three
 days of `node_reboot_required 1`, which the stock apt textfile collector
 writes. The script's own `llm_reboot_blocked` sits beside it in
