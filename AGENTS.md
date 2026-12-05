@@ -162,9 +162,10 @@ itself (unattended-upgrades), and kured and `llm-reboot` do the reboots: see
    resizing or removing a model on VM 105 means every step in
    [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md), in the same
    change: the router preset (beside `fast` and whisper, or alone with an
-   `llm-mode`), Hermes, the `llm` CLI, aider, Grafana and `GPU-VM.md`. Do it
-   without being asked. `.github/scripts/llm-preset-check.py` catches most of
-   what's missed.
+   `llm-mode`), Hermes, the `llm` CLI, aider, Grafana and `GPU-VM.md`; or, for
+   an image, music or speech model, its own service and its needrestart
+   exemption. Do it without being asked. `.github/scripts/llm-preset-check.py`
+   catches most of what's missed.
 
 ---
 
