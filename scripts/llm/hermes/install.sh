@@ -5,16 +5,28 @@
 #
 #   scripts/llm/hermes/install.sh [--config-only]
 #
+# Two profiles, both from config.yaml and SOUL.md:
+#   default  ($HERMES_HOME, `hermes`)  no MCP servers
+#   roblox   (`roblox`, `hermes -p roblox`)  plus roblox.yaml (Roblox Studio's
+#            MCP server with 16 of its tools, SearXNG web search) and the
+#            roblox-studio skill; only where ~/.local/bin/roblox-studio-mcp
+#            exists
+# Each keeps its own memory, sessions and skills.
+#
 # Needs ~/.config/llama/api-key (mode 600) holding an API key for VM 105's
 # router; copying it there is the owner's step. This script copies it into
-# ~/.hermes/.env as LLAMA_API_KEY (config.yaml's key_env) without printing it,
-# so re-run it after changing the key.
+# each profile's .env as LLAMA_API_KEY (config.yaml's key_env) without
+# printing it, so re-run it after changing the key.
 set -euo pipefail
 
 VERSION=v2026.9.24
 HERE=$(cd "$(dirname "$0")" && pwd)
 HERMES_HOME=${HERMES_HOME:-$HOME/.hermes}
+HERMES=$HOME/.local/bin/hermes
 KEY=$HOME/.config/llama/api-key
+# Runs Roblox Studio's bundled StudioMCP.exe --stdio in Vinegar's Wine prefix
+# (the same wrapper Claude Code uses). Per machine, not in git.
+STUDIO_MCP=$HOME/.local/bin/roblox-studio-mcp
 
 if [[ ${1:-} != --config-only ]]; then
   # The tag's own installer, not the site's: that one serves main.
@@ -28,17 +40,67 @@ if [[ ${1:-} != --config-only ]]; then
     --skip-computer-use --non-interactive </dev/null
 fi
 
-install -d -m 700 "$HERMES_HOME"
-install -m 600 "$HERE/config.yaml" "$HERMES_HOME/config.yaml"
-install -m 644 "$HERE/SOUL.md" "$HERMES_HOME/SOUL.md"
-echo "config.yaml and SOUL.md installed in $HERMES_HOME"
+# config.yaml, SOUL.md and the humanizer skill into one profile's home.
+install_profile() {
+  local home=$1
+  install -d -m 700 "$home"
+  install -m 600 "$HERE/config.yaml" "$home/config.yaml"
+  install -m 644 "$HERE/SOUL.md" "$home/SOUL.md"
+  # Replaces Hermes' bundled humanizer, which has the session's own model do
+  # the rewriting. Hermes' skill sync leaves a changed skill alone.
+  install -D -m 644 "$HERE/skills/humanizer/SKILL.md" \
+    "$home/skills/creative/humanizer/SKILL.md"
+  echo "config.yaml, SOUL.md and the humanizer skill installed in $home"
+}
 
-# The humanizer skill replaces Hermes' bundled one, which has the session's own
-# model do the rewriting. Hermes' skill sync leaves a changed skill alone.
-install -D -m 644 "$HERE/skills/humanizer/SKILL.md" \
-  "$HERMES_HOME/skills/creative/humanizer/SKILL.md"
+homes=("$HERMES_HOME")
+install_profile "$HERMES_HOME"
+
+if [[ -x $STUDIO_MCP ]]; then
+  ROBLOX_HOME=$HERMES_HOME/profiles/roblox
+  # create makes the `roblox` command and seeds the bundled skills; once.
+  if [[ ! -f $ROBLOX_HOME/config.yaml ]]; then
+    "$HERMES" profile create roblox \
+      --description "Roblox Studio work through Studio's MCP server."
+  fi
+  install_profile "$ROBLOX_HOME"
+  # roblox.yaml on top: web search, the MCP server and its tool list. Hermes'
+  # own venv has ruamel.yaml, which keeps config.yaml's comments.
+  "$HERMES_HOME/hermes-agent/venv/bin/python" -I - \
+    "$ROBLOX_HOME/config.yaml" "$HERE/roblox.yaml" "$STUDIO_MCP" <<'PY'
+import sys
+from ruamel.yaml import YAML
+
+config, overlay, studio_mcp = sys.argv[1:]
+yaml = YAML()
+yaml.width = 4096
+with open(config) as f:
+    base = yaml.load(f)
+with open(overlay) as f:
+    extra = yaml.load(f)
+extra["mcp_servers"]["roblox-studio"]["command"] = studio_mcp
+
+def merge(dst, src):
+    for key, value in src.items():
+        if isinstance(value, dict) and isinstance(dst.get(key), dict):
+            merge(dst[key], value)
+        elif isinstance(value, list) and isinstance(dst.get(key), list):
+            dst[key].extend(v for v in value if v not in dst[key])
+        else:
+            dst[key] = value
+
+merge(base, extra)
+with open(config, "w") as f:
+    yaml.dump(base, f)
+PY
+  install -D -m 644 "$HERE/skills/roblox-studio/SKILL.md" \
+    "$ROBLOX_HOME/skills/software-development/roblox-studio/SKILL.md"
+  echo "roblox.yaml merged and the roblox-studio skill installed in $ROBLOX_HOME"
+  homes+=("$ROBLOX_HOME")
+fi
+
 install -D -m 755 "$HERE/../humanize" "$HOME/.local/bin/humanize"
-echo "humanizer skill and the humanize command installed"
+echo "humanize command installed"
 
 if [[ ! -s $KEY ]]; then
   echo "missing $KEY: copy the agents key there (mode 600) before using hermes" >&2
@@ -46,18 +108,26 @@ if [[ ! -s $KEY ]]; then
 fi
 [[ $(stat -c %a "$KEY") == 600 ]] || echo "warning: $KEY is not mode 600" >&2
 
-# Replace any LLAMA_API_KEY line in .env, keeping the rest. printf is a bash
-# builtin, so the key never reaches a process's argv.
-ENV=$HERMES_HOME/.env
-tmp_env=$(mktemp "$HERMES_HOME/.env.XXXXXX")
-{
-  if [[ -f $ENV ]]; then grep -v '^LLAMA_API_KEY=' "$ENV" || true; fi
-  printf 'LLAMA_API_KEY=%s\n' "$(tr -d '[:space:]' <"$KEY")"
-} >"$tmp_env"
-chmod 600 "$tmp_env"
-mv "$tmp_env" "$ENV"
-echo "LLAMA_API_KEY set in $ENV"
+# Replace any LLAMA_API_KEY line in each .env, keeping the rest. printf is a
+# bash builtin, so the key never reaches a process's argv.
+for home in "${homes[@]}"; do
+  env_file=$home/.env
+  tmp_env=$(mktemp "$home/.env.XXXXXX")
+  {
+    if [[ -f $env_file ]]; then
+      grep -v -e '^LLAMA_API_KEY=' -e '^SEARXNG_URL=' "$env_file" || true
+    fi
+    printf 'LLAMA_API_KEY=%s\n' "$(tr -d '[:space:]' <"$KEY")"
+    # roblox.yaml's web search: the cluster's SearXNG (any node IP answers).
+    if [[ $home == "${ROBLOX_HOME:-}" ]]; then
+      echo "SEARXNG_URL=http://192.168.50.104:8080"
+    fi
+  } >"$tmp_env"
+  chmod 600 "$tmp_env"
+  mv "$tmp_env" "$env_file"
+  echo "LLAMA_API_KEY set in $env_file"
+done
 
 # doctor exits 1 for warnings it can't fix (the npm advisories), so its status
 # isn't a verdict; read the lines instead. Healthy: no ✗, routing resolves.
-"$HOME/.local/bin/hermes" doctor 2>&1 | grep -E '✗|auxiliary task routing|Config version' || true
+"$HERMES" doctor 2>&1 | grep -E '✗|auxiliary task routing|Config version' || true

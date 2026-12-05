@@ -342,12 +342,39 @@ ports directly.
   `~/.hermes/.env` without printing it. Re-run `install.sh --config-only`
   after changing the key; Hermes reads the copy, not the original.
   `install.sh` replaces `~/.hermes/config.yaml` whole, so anything added
-  there by hand (an `mcp_servers` entry, say) goes too. Off the LAN, a tailnet member with
+  there by hand goes too. Off the LAN, a tailnet member with
   `--accept-routes` uses the same `192.168.50.107:8080` address unchanged; it
   shares the one loaded model with LAN clients, so a mode switch from either
   side evicts the other's. What stays per machine, and out of
   git because this repo is public: `~/.hermes/state.db` (sessions),
   `memories/MEMORY.md` and `USER.md`.
+
+  **Two profiles.** `install.sh` writes the same `config.yaml` and `SOUL.md`
+  to the default profile (`hermes`, no MCP servers) and, only where
+  `~/.local/bin/roblox-studio-mcp` exists, to a `roblox` profile
+  (`roblox` or `hermes -p roblox`, `~/.hermes/profiles/roblox/`). That
+  wrapper is per machine, not in git: it runs Studio's
+  `StudioMCP.exe --stdio` in Vinegar's Wine prefix. Each profile has its own
+  memory, sessions, skills and `.env`, and the script writes the key into
+  both. The `roblox` profile adds, from
+  [`roblox.yaml`](scripts/llm/hermes/roblox.yaml) merged over `config.yaml`:
+  - Studio's MCP server, cut to 16 of its 41 tools: scripts, the instance
+    tree, `execute_luau`, playtest and console, Roblox's skills and docs
+    (`http_get`), `save_place`. Out: image and video (no local model reads
+    images), cloud AI asset generation, Creator Store insert, Open Cloud and
+    account actions, simulated input. The reasons are in the file;
+  - `tool_search` pinned on, so MCP schemas load on demand rather than
+    ~8k tokens of them on every turn;
+  - `web_search` through the cluster's SearXNG (`SEARXNG_URL` in that
+    profile's `.env`), with Hermes' fallback to public search services off;
+  - the [`roblox-studio`](scripts/llm/hermes/skills/roblox-studio/SKILL.md)
+    skill, and a standing instruction to load it: with Rojo, a script under
+    the project tree is edited as a file, never in Studio, because Rojo
+    syncs files into Studio and not back.
+
+  Check with `hermes tools list` (no MCP servers) and `roblox tools list`
+  (`roblox-studio [include only: …]`, 16 names). The tools reach Studio only
+  while Studio is open with the MCP plugin.
 
   > ⚠️ **The "ask, don't guess" rules hold only where someone can answer.**
   > With no user (`hermes chat -q`, cron), `clarify` returns "not available"

@@ -1,0 +1,62 @@
+# Overlay for the roblox profile (install.sh): merged into a copy of
+# config.yaml. Mappings merge, lists are appended to, scalars replace.
+# @STUDIO_MCP@ becomes the wrapper's path.
+
+# Web search through the cluster's SearXNG (SEARXNG_URL in the profile's .env)
+# for DevForum and Rojo/Luau answers; Studio's http_get reads Roblox's own
+# docs. `search` is web_search alone: SearXNG has no page extraction, and
+# web_extract would go to a third-party service.
+platform_toolsets:
+  cli: [search]
+
+web:
+  search_backend: searxng
+  # No rotating to public free tiers (exa, parallel, …) when SearXNG fails:
+  # queries stay on the LAN.
+  keyless_fallback: false
+
+# MCP schemas stay out of the prompt: the model sees a name-and-description
+# list and loads a schema with tool_search/tool_describe when it needs one.
+# The 16 tools' full schemas would be ~8k tokens on every turn. Pinned on,
+# because Hermes reserves `auto` (the default) for a future mode that inlines
+# schemas when they fit.
+tools:
+  tool_search:
+    enabled: "on"
+
+agent:
+  coding_instructions:
+    - >-
+      For any Roblox Studio or Rojo task, load the roblox-studio skill first.
+
+mcp_servers:
+  roblox-studio:
+    command: "@STUDIO_MCP@"
+    args: []
+    # 16 of the server's 41 tools: only ones that work here and that the
+    # model should reach unasked, so tool_search (below) matches fewer wrong
+    # tools. Left out: image and video (the local models read text only:
+    # screen_capture, video_capture, store_image, upload_image); cloud AI
+    # asset generation (generate_*, segment_mesh, auto_setup_avatar,
+    # wait_job_finished); Creator Store search and insert (search_asset,
+    # insert_asset); account-side actions (open_cloud_invoke, create_skill,
+    # edit_skill, submit_feedback); simulated keyboard and mouse input,
+    # plugin toggles, and Roblox's own cloud subagent.
+    tools:
+      include:
+        - list_roblox_studios
+        - list_roblox_skills
+        - get_roblox_skill
+        - http_get
+        - search_game_tree
+        - inspect_instance
+        - execute_luau
+        - script_read
+        - script_grep
+        - script_search
+        - multi_edit
+        - get_studio_state
+        - start_stop_play
+        - get_console_output
+        - character_navigation
+        - save_place
