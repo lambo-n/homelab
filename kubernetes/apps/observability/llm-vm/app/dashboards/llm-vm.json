@@ -882,7 +882,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "max(llamacpp:model_loaded{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}) + (max(llamacpp:requests_processing{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}) > bool 0 or on() vector(0))",
-          "legendFormat": "",
+          "legendFormat": "$model",
           "refId": "A",
           "range": false,
           "instant": true
@@ -969,7 +969,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "(sum(increase(llamacpp:tokens_predicted_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[5m])) / sum(increase(llamacpp:tokens_predicted_seconds_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[5m]))) and (sum(increase(llamacpp:tokens_predicted_seconds_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[5m])) > 0)",
-          "legendFormat": "",
+          "legendFormat": "generation",
           "refId": "A",
           "range": false,
           "instant": true
@@ -1059,7 +1059,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "(sum(increase(llamacpp:prompt_tokens_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[5m])) / sum(increase(llamacpp:prompt_seconds_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[5m]))) and (sum(increase(llamacpp:prompt_seconds_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[5m])) > 0)",
-          "legendFormat": "",
+          "legendFormat": "prompt",
           "refId": "A",
           "range": false,
           "instant": true
@@ -1225,7 +1225,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "sum(increase(llamacpp:tokens_predicted_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[24h]))",
-          "legendFormat": "",
+          "legendFormat": "tokens",
           "refId": "A",
           "range": false,
           "instant": true
@@ -1298,7 +1298,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "expr": "(sum(increase(llamacpp:prompt_tokens_cached_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[24h])) / (sum(increase(llamacpp:prompt_tokens_cached_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[24h])) + sum(increase(llamacpp:prompt_tokens_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[24h])))) and ((sum(increase(llamacpp:prompt_tokens_cached_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[24h])) + sum(increase(llamacpp:prompt_tokens_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[24h]))) > 0)",
-          "legendFormat": "",
+          "legendFormat": "from cache",
           "refId": "A",
           "range": false,
           "instant": true

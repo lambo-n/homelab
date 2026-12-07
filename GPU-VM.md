@@ -74,7 +74,7 @@ the PSU fans; it doesn't prevent them:
   stays at or below 69 °C up to a 200 W cap, so only the stock 275 W cap
   (`normal`) reaches the cliff (6–25 min of heavy load).
 
-Measured at fixed caps with `gpu-fan-sweep` (`qwen27`, steady load; listening
+Measured at fixed caps under steady `qwen27` load (listening
 rating for the whole server, 1 = inaudible … 5 = unbearable). Each step
 holds for at most 5 minutes, too short for the PSU housing to heat up at the
 lower caps, so the *Heard* column shows how soon the PSU fans start, not
@@ -123,28 +123,13 @@ profile. The profile is independent of the mode: agent mode can run quiet.
 off, and a middle cap only delays them slightly more than stock does.
 `quiet` buys quiet for shorter bursts of work, not for sustained load.
 
-**`gpu-fan-sweep`** (`scripts/llm/gpu-fan-sweep`) is the listening test that
-chose `quiet`'s cap (use `--hold` for runs long enough to heat the PSU housing); rerun it after a PSU, iDRAC cooling, firmware or case change. It loads a router preset (`qwen27` by default), keeps
-it generating back to back with a ~2k-token uncached prompt, and steps the
-power cap (default 100 → 200 W, up to 5 min each; `--steps 160,180`,
-`--mhz`, `--hold` override) at a fixed clock ceiling.
-Every 5 s it prints card power, temperatures and fan RPM. Someone at the
-server types a note and presses Enter to move on. It writes one CSV row per
-step (last-minute averages, median decode and prefill tok/s, the note) to
-`~/gpu-fan-sweep-<date>.csv`, aborts at 92 °C, and restores the saved profile
-on exit, Ctrl-C included.
-
-> ⚠️ **The sweep makes the card loud and busy for its whole run** (~30 min
-> at the defaults). Voice and other model requests are slow meanwhile, and it
-> refuses to start in image or music-instrument mode, when the router is down.
-
 > ⚠️ **`gpu-profile set W MHZ` isn't saved.** It's for experiments; the
 > saved profile comes back at the next boot or with `sudo gpu-profile apply`.
 
 Install (on the guest, from a copy of `scripts/llm/`):
 
 ```bash
-sudo install -m 755 gpu-profile gpu-fan-sweep llm-mode /usr/local/sbin/
+sudo install -m 755 gpu-profile llm-mode /usr/local/sbin/
 ```
 ```bash
 sudo install -m 644 gpu-profile.service /etc/systemd/system/
