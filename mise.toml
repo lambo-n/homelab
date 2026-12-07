@@ -32,7 +32,7 @@ opentofu = "1.13.11"
 
 # ESPHome firmware for the voice satellite (VOICE.md V3). Compiled and flashed
 # from this VM; uv is the installer mise's pipx backend uses when present.
-uv = "0.13.12"
+uv = "0.13.13"
 
 "pipx:esphome" = "2026.11.2"
 
