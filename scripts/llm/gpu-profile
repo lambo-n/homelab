@@ -14,9 +14,10 @@
 # Installed to /usr/local/sbin/gpu-profile; run with sudo.
 set -euo pipefail
 
-# normal: stock, 275 W / 2,800 MHz. quiet: chosen by listening with
-# gpu-fan-sweep, the highest cap that keeps the PSU fans off. A lower clock
-# ceiling changed nothing at 160-180 W, so quiet keeps 2,800 too.
+# normal: stock, 275 W / 2,800 MHz. quiet: chosen by listening under
+# steady load at fixed caps, the highest cap that keeps the PSU fans
+# off. A lower clock ceiling changed nothing at 160-180 W, so quiet
+# keeps 2,800 too.
 NORMAL_W=275
 NORMAL_MHZ=2800
 QUIET_W=160

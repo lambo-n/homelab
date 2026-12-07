@@ -79,8 +79,8 @@ custom "Hey Doofus" wake word; the items below are what is left. See [`VOICE.md`
 
 ## Host
 
-- [ ] **Finish checking the quieter PSU fans under long load.** Run
-      `gpu-fan-sweep --hold` for 30+ minutes at 275 W and at 160 W, watching
+- [ ] **Finish checking the quieter PSU fans under long load.** Hold
+      steady inference load for 30+ minutes at 275 W and at 160 W, watching
       the hardware log for PSU faults and noting when the fans come on. Their
       lower power suggests less airflow, and the runs so far lasted 5 and 7
       minutes. Then decide whether Hot Spare goes back off. See
