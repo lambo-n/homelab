@@ -20,7 +20,7 @@ sops = "3.13.3"
 age = "1.4.0"
 
 # Cloud secrets backend. age/sops stay for the in-repo bootstrap layer.
-infisical = "0.45.17"
+infisical = "0.45.19"
 
 # Resolves image tag -> digest when pinning; see README "Images".
 crane = "0.22.1"
