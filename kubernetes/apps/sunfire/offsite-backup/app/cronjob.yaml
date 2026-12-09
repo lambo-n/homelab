@@ -111,21 +111,29 @@ spec:
               volumeMounts:
                 - { name: work, mountPath: /work }
             - name: media
-              image: quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+              # rclone, not mc: MinIO's quay.io images are no longer publicly
+              # pullable (401), and every container is pulled on every run,
+              # not-due ones included.
+              image: docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
               command: ["/bin/sh", "-c"]
               args:
                 - |
                   set -eu
                   [ -f /work/skip ] && exit 0
-                  mc alias set m http://minio:9000 \
-                    "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY" >/dev/null
-                  mc mirror --quiet m/sunfire-guide-media /work/data/media
+                  rclone copy m:sunfire-guide-media /work/data/media
+                  echo "media: $(find /work/data/media -type f | wc -l) files"
               env:
-                - { name: MC_CONFIG_DIR, value: /work/mc }
+                # The remote `m:` is defined entirely by RCLONE_CONFIG_M_*;
+                # there is no config file.
+                - { name: RCLONE_CONFIG, value: /work/rclone.conf }
+                - { name: XDG_CACHE_HOME, value: /work/cache }
+                - { name: RCLONE_CONFIG_M_TYPE, value: s3 }
+                - { name: RCLONE_CONFIG_M_PROVIDER, value: Minio }
+                - { name: RCLONE_CONFIG_M_ENDPOINT, value: "http://minio:9000" }
                 # Read-only on sunfire-guide-media (scripts/minio-offsite-policy.json).
-                - name: MINIO_ACCESS_KEY
+                - name: RCLONE_CONFIG_M_ACCESS_KEY_ID
                   valueFrom: { secretKeyRef: { name: offsite-backup, key: MINIO_ACCESS_KEY } }
-                - name: MINIO_SECRET_KEY
+                - name: RCLONE_CONFIG_M_SECRET_ACCESS_KEY
                   valueFrom: { secretKeyRef: { name: offsite-backup, key: MINIO_SECRET_KEY } }
               volumeMounts:
                 - { name: work, mountPath: /work }

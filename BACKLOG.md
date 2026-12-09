@@ -66,6 +66,23 @@ custom "Hey Doofus" wake word; the items below are what is left. See [`VOICE.md`
       when VM 105 is off, and Prometheus metrics on the pipeline. Each measured
       against the V3e heap baseline.
 
+## Sunfire
+
+- [ ] **Move MinIO off `quay.io/minio/minio`.** MinIO's quay.io repos return
+      401 to anonymous pulls, the server image included. The pod runs only
+      because `k3s-worker1` has `RELEASE.2025-09-07T16-13-09Z` cached and the
+      Deployment is pinned there (`sunfire/role: minio`). A node rebuild or an
+      image prune leaves MinIO unable to start, and with it the Worker's media
+      and the barman backups. Options: copy the cached image into a registry
+      we control (`ctr -n k8s.io images export` on worker1 needs the node's
+      `sudo`), or move to a maintained build or fork. Check (401 while the
+      problem stands, 200 if the repo is public again):
+
+      ```bash
+      curl -so /dev/null -w '%{http_code}\n' \
+        https://quay.io/api/v1/repository/minio/minio
+      ```
+
 ## Backups
 
 - [ ] **Find why `offsite-backup` runs hit `activeDeadlineSeconds` (1800).**
