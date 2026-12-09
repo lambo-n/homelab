@@ -447,7 +447,7 @@ so rebuilding the cluster cannot reset the clock.
 | | |
 |---|---|
 | Database | `pg_dump -Fc` of `sunfire` as its owner (`postgres-cnpg-app`). Portable: restores with plain `pg_restore`, with no barman and no MinIO. Roles are **not** included; they are in `cluster.yaml` (`managed.roles`) and `0002_grants.sql` |
-| Media | `mc mirror` of `sunfire-guide-media` to plain files, using a **read-only** MinIO account (`scripts/minio-offsite-policy.json`) |
+| Media | `rclone copy` of `sunfire-guide-media` to plain files, using a **read-only** MinIO account (`scripts/minio-offsite-policy.json`) |
 | Repository | `s3:https://<endpoint>/<bucket>/sunfire`, client-side encrypted by restic |
 | Retention | `forget --keep-monthly 12 --prune`, then `restic check` on every real run |
 | Secret | `offsite-backup`, SOPS: cluster-only, so not Infisical (AGENTS.md rule 7). Written by `scripts/offsite-backup-secret.sh`, which you run yourself |
@@ -475,7 +475,7 @@ read -rs RESTIC_PASSWORD; export RESTIC_PASSWORD
 restic snapshots --tag monthly
 restic restore latest --tag monthly --target ./restore
 # ./restore/postgres/sunfire.dump  -> pg_restore -d sunfire
-# ./restore/media/                 -> mc mirror back into the bucket
+# ./restore/media/                 -> rclone copy back into the bucket
 ```
 
 Paths in the snapshot are **relative** (`/postgres`, `/media`), because the

@@ -118,8 +118,9 @@ MinIO (or any S3) exist again:
 
 1. Create the roles: apply `cluster.yaml` (CNPG) or run the grants SQL.
 2. `pg_restore -d sunfire ./restore/postgres/sunfire.dump`
-3. `mc mirror ./restore/media <alias>/sunfire-guide-media`, matching object
-   keys, because the database rows point at them by `object_key`.
+3. `rclone copy ./restore/media <remote>:sunfire-guide-media`, matching
+   object keys, because the database rows point at them by `object_key`.
+   rclone, not `mc`: MinIO's quay.io images are not publicly pullable.
 
 Data written after the snapshot is lost. That is the accepted cost of monthly.
 
