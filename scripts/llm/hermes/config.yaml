@@ -14,6 +14,8 @@ model:
   # qwen3.8-27b-agent: the card to itself (`sudo llm-mode agent-3.8` on llm first,
   # which stops llama-fast). `hermes -m heretic-3.8` runs beside fast instead,
   # with no mode switch; `-m heretic-3.8-agent` after `sudo llm-mode heretic-3.8`.
+  # Qwen 4: `-m qwen4-35b` beside fast, `-m qwen4-35b-agent` after
+  # `sudo llm-mode agent-4`.
   # context_length applies to this default only and must equal the preset's
   # ctx-size in models.ini; any other preset takes its window from
   # providers.llama.models below (Hermes' floor is 64,000,
@@ -56,6 +58,10 @@ providers:
         context_length: 65536
       heretic-3.8-agent:
         context_length: 196608
+      qwen4-35b:
+        context_length: 81920
+      qwen4-35b-agent:
+        context_length: 344064
 
 # Every side task on whichever preset the session runs, since a second model
 # would evict it (--models-max 1). With no model named, each task takes the

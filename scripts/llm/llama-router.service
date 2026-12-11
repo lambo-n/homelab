@@ -1,6 +1,6 @@
 # Install: GPU-VM.md F5. Router for the large models, one loaded at a time.
 [Unit]
-Description=llama.cpp router (Qwen3.8-27B / Qwen3.6-35B-A3B) on :8080 (homelab GPU-VM.md F5)
+Description=llama.cpp router (Qwen3.8-27B / Qwen4-35B-A3B / Qwen3.6-35B-A3B) on :8080 (homelab GPU-VM.md F5)
 Wants=network-online.target
 After=network-online.target llama-fast.service
 RequiresMountsFor=/models
@@ -10,8 +10,10 @@ User=llama
 Group=llama
 SupplementaryGroups=render video
 # --models-max 1: a request for another preset unloads the current one first.
+# llama.cpp-live is a symlink to the build in use (/models/src/llama.cpp-b<N>);
+# runbooks/ADD-LOCAL-MODEL.md step 1b switches and rolls it back.
 ExecStart=/usr/local/bin/llama-oneapi \
-  /models/src/llama.cpp/build-sycl/bin/llama-server \
+  /models/src/llama.cpp-live/build-sycl/bin/llama-server \
   --host 0.0.0.0 --port 8080 \
   --api-key-file /etc/llama/api-keys \
   --models-preset /etc/llama/models.ini \

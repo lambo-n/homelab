@@ -154,8 +154,8 @@ Checking it:
 
 ## The inference stack
 
-`llama.cpp` (`v0.4.1`, built with Intel SYCL/oneAPI — roughly 2× faster than
-Vulkan on this card) running as two systemd services on the guest, both system
+`llama.cpp` (`1.1.1-dev`, build 2223, commit `d3178706`, built with Intel
+SYCL/oneAPI — roughly 2× faster than Vulkan on this card) running as two systemd services on the guest, both system
 user `llama`, plus an image-generation server that has the card to itself
 (*Image generation* below):
 
@@ -167,18 +167,21 @@ user `llama`, plus an image-generation server that has the card to itself
 
 **Router presets**, in `/etc/llama/models.ini`. Adding, renaming or resizing
 one means every step in [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md).
-A preset built on a Qwen 27B carries the Qwen version in its name
-(`qwen3.8-27b`, `heretic-3.8`, and the `agent-3.8`/`heretic-3.8` modes), so
-the next generation's presets sit beside these instead of replacing them:
+A Qwen preset carries the Qwen version in its name (`qwen3.8-27b`,
+`heretic-3.8`, `qwen4-35b`, and the `agent-3.8`/`heretic-3.8`/`agent-4`
+modes), so each generation's presets sit beside the last instead of
+replacing them:
 
 | Preset | Model | Context (beside `fast`) |
 |---|---|---:|
 | `qwen3.8-27b` | Qwen3.8-27B UD-Q6_K_XL | 65,536 (sized to leave room for `whisper-server` — see [`VOICE.md`](VOICE.md)) |
 | `heretic-3.8` | Qwen3.8-27B "Brainwaves HERETIC" NEO-CODER Q6_K (community fine-tune, uncensored), MTP speculative decoding | 65,536 |
+| `qwen4-35b` | Qwen4-35B-A3B UD-Q4_K_XL, engram in host RAM, MTP speculative decoding | 81,920 |
 | `chat` | Qwen3.6-35B-A3B UD-Q4_K_XL | 262,144 (full) |
 | `humanizer` | [jialinyyzz/humanizer](https://huggingface.co/jialinyyzz/humanizer) 12B Q8_0, rewrites a draft | 8,192 (its limit) |
 | `qwen3.8-27b-agent` | Qwen3.8-27B UD-Q6_K_XL, alone, MTP speculative decoding | 163,840 (`sudo llm-mode agent-3.8` first — stops `llama-fast`) |
 | `heretic-3.8-agent` | the `heretic-3.8` GGUF, alone, MTP speculative decoding | 196,608 (`sudo llm-mode heretic-3.8` loads it) |
+| `qwen4-35b-agent` | the `qwen4-35b` GGUF, alone, MTP speculative decoding | 344,064 (`sudo llm-mode agent-4` loads it) |
 
 **`qwen3.8-27b-agent` decodes speculatively with the model's own MTP head**
 (`spec-type = draft-mtp`, two draft tokens, q8_0 draft KV cache): about
@@ -217,6 +220,36 @@ grows the compute buffers.
 | `curl` `/slots?model=heretic-3.8-agent` | `n_ctx` 196608 |
 | `llm_gpu_vram_used_bytes` with it loaded | ≈ 33.5 GB |
 
+**`qwen4-35b` is Qwen4-35B-A3B**, a mixture-of-experts model with ~3B of
+its 35B parameters active per token, a 20B-parameter n-gram embedding (the
+"engram") and its own MTP head. Unsloth's UD-Q4_K_XL comes in two splits: the
+weights and MTP head (24.7 GB, on the card) and the engram (11.5 GB,
+`per_layer_token_embd`). llama.cpp reads any tensor over 4 GiB lazily from the
+memory-mapped file (`--lazy-mode auto`, the default), so the engram lives in
+the guest's page cache and never takes VRAM. Measured on this card: about
+23.3 GiB fixed plus 21.9 KiB per token of context.
+
+| Under a 68,596-token prompt | `qwen4-35b` (81,920, beside `fast` + whisper) | `qwen4-35b-agent` (344,064, alone) |
+|---|---|---|
+| Prompt processing | ~345 tok/s, with whisper and `fast` answering | ~468 tok/s |
+| Generation, 68k in context | ~34 tok/s | ~33 tok/s |
+| Generation, short prompt (code) | ~33 tok/s, 77% draft acceptance | ~46 tok/s, 83% |
+| Peak VRAM | 31,512 MiB, 1.2 GB free | 31,410 MiB, 1.3 GB free |
+
+> ⚠️ **SYCL has no kernel for Qwen 4's sparse attention over K/V rows.** At
+> load the router logs `Flash Attention over K/V rows not supported, set to
+> disabled` and takes the mask path (`TOP_K_MASK`), which runs on the card
+> but reads every cached token, so prompt processing and long-context
+> generation slow down as the window fills. That is the cost the CUDA and
+> Vulkan backends avoid; it is a missing kernel, not a misconfiguration.
+> `GGML_SYCL_SPARSE_FA=1` doesn't change it.
+
+| Check | Healthy |
+|---|---|
+| `journalctl -u llama-router \| grep "draft acceptance"` after a code request | `0.7…–0.8…` |
+| `sudo llm-mode agent-4` | `qwen4-35b-agent loaded alone` |
+| `llm_gpu_vram_used_bytes` with `qwen4-35b-agent` loaded | ≈ 32.8 GB idle. The GGUF is 36.2 GB, so a load that fits at all has left the engram in host RAM |
+
 **`humanizer` takes a draft and returns a rewrite**, nothing else: send the
 draft as the only user message, with no system prompt (`cat draft.txt | llm -m
 humanizer`). It runs beside `fast` and whisper at about 29 tok/s, with 20 GB on
@@ -232,14 +265,16 @@ No other model should touch the result, because AI detectors then flag it.
 
 History and the benchmark table: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#mtp-speculative-decoding-on-qwen27-agent-2026-10-15).
 
-`llm-mode agent-3.8|heretic-3.8|music-instrument|normal|image|status` (on the guest)
-switches between the always-on `fast` service, the long-context solo mode,
-image mode, music mode (*Music generation* below) and heretic-3.8 mode.
+`llm-mode agent-3.8|heretic-3.8|agent-4|music-instrument|normal|image|status`
+(on the guest) switches between the always-on `fast` service, the
+long-context solo modes, image mode and music mode (*Music generation*
+below). **`sudo llm-mode agent-4`** does for `qwen4-35b-agent` what
+`heretic-3.8` mode does for `heretic-3.8-agent`.
 **`sudo llm-mode heretic-3.8`** stops `fast` and `whisper-server` and loads
 `heretic-3.8-agent` through the router's `/models/load`, so it is the only
 model on the card, at 196,608 context. Home Assistant has no speech-to-text
 until `sudo llm-mode normal`.
-`llm_mode` reports both `agent-3.8` and `heretic-3.8` mode as `agent`,
+`llm_mode` reports `agent-3.8`, `heretic-3.8` and `agent-4` mode as `agent`,
 because the metric classifies by unit state and both run the router without
 `fast`.
 `llama-fast.service` `Wants=whisper-proxy.service`, so however `fast` starts,
@@ -731,7 +766,7 @@ does the reboot, from `llm-reboot.timer` every 10 minutes. It reboots only when
 |---|---|
 | `/var/run/reboot-required` exists | something installed needs it |
 | 03:00–06:00 `America/Los_Angeles` | the VM itself runs on UTC |
-| `llm_mode{mode="normal"} 1` in `llama.prom` | agent-3.8, heretic-3.8, image and music modes are deliberate; a reboot would drop back to normal |
+| `llm_mode{mode="normal"} 1` in `llama.prom` | agent-3.8, heretic-3.8, agent-4, image and music modes are deliberate; a reboot would drop back to normal |
 | only `llama-fast`, `llama-router` and `whisper-server` hold `/dev/dri/render*` | a job started from a login (a benchmark, `music-instrument-gen`, a test build) or `sd-server` blocks it |
 | no `llamacpp:requests_processing`, and the token counters unchanged for 30 min | catches an agent run pausing between turns |
 | `llama.prom` under 2 minutes old | stale means the busy signals are unknown, so it waits |
