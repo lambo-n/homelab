@@ -115,7 +115,8 @@ def _reserved_question_in(response: str) -> str | None:
 _lock = threading.Lock()
 _state: dict = {"goal_key": None, "consecutive_steers": 0, "total_steers": 0, "recent": [],
                 "mem_hash_at_turn_start": None, "turns_without_memory": 0,
-                "focus": None}   # {"goal_key", "task", "check", "adjust", "turns", "set_at"}: see _turn_focus_block
+                "focus": None,   # {"goal_key", "task", "check", "adjust", "turns", "set_at"}: see _turn_focus_block
+                "reviewed": set()}   # goal keys the supervisor has reviewed at least once (this process)
 
 FOCUS_FILE = STATE_DIR / "focus.json"
 FOCUS_MAX_TURNS = 4   # turns on one unchanged focus before the review record flags it as too big
@@ -147,6 +148,18 @@ def _save_focus(f: dict | None) -> None:
             FOCUS_FILE.write_text(json.dumps(f, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception:
         logger.debug("goal-supervisor: focus write failed", exc_info=True)
+
+
+def _first_turn_brief(goal: str) -> str:
+    """Turn 1 of a goal has no supervisor focus yet (the first review runs after it). Without one, a local
+    model tends to attempt the whole goal at once; this fixed brief scopes the turn with no extra model call."""
+    return ("[Supervisor brief for the FIRST turn of this goal] The overall goal is: " + _clip(goal, 300) + "\n"
+            "Don't try to do all of it this turn. First read "
+            f"{_goal_md_path()} and {_memory_path()} if they exist. Then do only the first unfinished step of "
+            "goal.md's plan (or, with no plan, the single smallest step that produces evidence toward the goal), and "
+            "check it. Update MEMORY.md (create it if missing: Current State, Verified Findings, Confirmed Dead Ends, "
+            "Session Log) and end the turn with what you found. From the next turn on, the supervisor gives you one "
+            "task per turn.")
 
 
 def _turn_focus_block(f: dict, goal: str) -> str:
@@ -789,9 +802,12 @@ def _make_turn_start(ctx):
             mgr = cli._get_goal_manager() if cli is not None else None
             if mgr is not None and mgr.is_active():
                 parts = [_memory_reminder()]
-                f = _current_focus(_goal_key(_kw.get("session_id"), mgr.state.goal))
+                key = _goal_key(_kw.get("session_id"), mgr.state.goal)
+                f = _current_focus(key)
                 if f:
                     parts.insert(0, _turn_focus_block(f, mgr.state.goal))
+                elif key not in _state["reviewed"]:
+                    parts.insert(0, _first_turn_brief(mgr.state.goal))
                 return {"context": "\n\n".join(parts)}
         except Exception:
             pass
@@ -824,6 +840,7 @@ def _make_hook(ctx):
             if _state["goal_key"] != goal_key:
                 _state.update(goal_key=goal_key, consecutive_steers=0, total_steers=0, recent=[])
         focus = _current_focus(goal_key)
+        _state["reviewed"].add(goal_key)   # turn 1 is over: later turns get the supervisor's focus, not the brief
         cwd = Path(os.environ.get("TERMINAL_CWD") or os.getcwd())
         base = {"session": session_id, "turns_used": state.turns_used}
 
