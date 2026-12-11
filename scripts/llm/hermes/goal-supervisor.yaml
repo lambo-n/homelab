@@ -1,0 +1,11 @@
+# Merged over config.yaml into the default profile by install.sh, which also
+# copies plugins/goal-supervisor/ into it and creates the supervisor profile
+# (GPU-VM.md → Consumers). After each /goal turn the supervisor profile
+# reviews it and continues, steers or escalates; the plugin also guards tool
+# calls within a turn. Its post_llm_call hook waits for the supervisor (up to
+# 240 s on the local model), so the in-process hook timeout is raised from the
+# 30 s default. Turn it off in a session with /supervisor off.
+plugins:
+  enabled:
+    - goal-supervisor
+  hook_callback_timeout: 300

@@ -465,6 +465,41 @@ ports directly.
   (`roblox-studio [include only: …]`, 16 names). The tools reach Studio only
   while Studio is open with the MCP plugin.
 
+  **goal-supervisor on the default profile.** `install.sh` copies the
+  [`goal-supervisor`](scripts/llm/hermes/plugins/goal-supervisor/__init__.py)
+  plugin into `~/.hermes/plugins/`, enables it with
+  [`goal-supervisor.yaml`](scripts/llm/hermes/goal-supervisor.yaml), and
+  creates a `supervisor` profile (no alias, no bundled skills) with its own
+  [`SOUL.md`](scripts/llm/hermes/supervisor/SOUL.md). After each `/goal`
+  turn in the classic CLI, the plugin sends the turn record (tool calls, final
+  reply, `MEMORY.md`, `goal.md`) to `hermes -p supervisor -t todo` on the
+  session's own preset, since a second model would evict the first, and acts
+  on the JSON it returns:
+  - `continue` leaves the turn to Hermes' own goal judge;
+  - `steer` queues an instruction as the next turn;
+  - `escalate` pauses the goal, sends a desktop notification and appends to
+    `~/.hermes/goal-supervisor/escalations.md`.
+
+  A steer that touches a topic reserved for the user (sudo, credentials,
+  editing `AGENTS.md`, retrying a dead end, a change of scope) becomes an
+  escalation, and so does a third stalled steer in a row. Within a turn the
+  plugin blocks an identical call made more than twice with no edit between
+  (three times for `terminal`, more for REA status polls), cuts whole reads
+  of files over 24 KB to 200-line windows, and never interrupts a REA call in
+  flight. A working turn that leaves `MEMORY.md` untouched gets an order to
+  update it, and repeatedly ignored orders escalate. An error or a timeout
+  (240 s) counts as `continue`. A project can add its own reserved topics in
+  `goal-supervisor.json` and standing decisions in `goal-supervisor.md`,
+  both beside `goal.md`. The plugin reaches into Hermes internals
+  (`cli._pending_input`, the goal manager), so check it after any Hermes
+  upgrade. In a session, `/supervisor off|on|status` switches it; its log is
+  `~/.hermes/goal-supervisor/log.jsonl`.
+
+  | Check | Healthy |
+  |---|---|
+  | `hermes plugins list` | `goal-supervisor` `enabled`, source `user` |
+  | `/supervisor status` inside `hermes` | `Goal supervisor: ON (profile 'supervisor', timeout 240s)` |
+
   > ⚠️ **The "ask, don't guess" rules hold only where someone can answer.**
   > With no user (`hermes chat -q`, cron), `clarify` returns "not available"
   > and Qwen proceeds on a guess regardless of `coding_instructions`; one test

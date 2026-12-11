@@ -1,0 +1,7 @@
+# Merged over config.yaml into the supervisor profile by install.sh. The
+# goal-supervisor plugin runs it as `hermes -p supervisor -z <turn record> -t
+# todo`: it reads the record it is given and replies with JSON, so -t todo
+# leaves it no file or terminal tools whatever platform_toolsets says.
+agent:
+  # Capped below the work agent's 100: a review is one reply, not a task.
+  max_turns: 50

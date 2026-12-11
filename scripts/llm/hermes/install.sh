@@ -13,6 +13,11 @@
 #            MCP server with 16 of its tools, SearXNG web search) and the
 #            roblox-studio skill; only where ~/.local/bin/roblox-studio-mcp
 #            exists
+#   supervisor  (`hermes -p supervisor`)  supervisor/SOUL.md and
+#            supervisor/supervisor.yaml: the reviewer the goal-supervisor
+#            plugin calls after each /goal turn. The default profile gets the
+#            plugin (plugins/goal-supervisor) and goal-supervisor.yaml, which
+#            enables it
 # Each keeps its own memory, sessions and skills.
 #
 # REA's paths, each overridable from the environment: the rea script
@@ -51,12 +56,13 @@ if [[ ${1:-} != --config-only ]]; then
     --skip-computer-use --non-interactive </dev/null
 fi
 
-# config.yaml, SOUL.md and the humanizer skill into one profile's home.
+# config.yaml, SOUL.md (or the one given) and the humanizer skill into one
+# profile's home.
 install_profile() {
-  local home=$1
+  local home=$1 soul=${2:-$HERE/SOUL.md}
   install -d -m 700 "$home"
   install -m 600 "$HERE/config.yaml" "$home/config.yaml"
-  install -m 644 "$HERE/SOUL.md" "$home/SOUL.md"
+  install -m 644 "$soul" "$home/SOUL.md"
   # Replaces Hermes' bundled humanizer, which has the session's own model do
   # the rewriting. Hermes' skill sync leaves a changed skill alone.
   install -D -m 644 "$HERE/skills/humanizer/SKILL.md" \
@@ -126,6 +132,22 @@ if [[ -x $REA_BIN && -d $GHIDRA_DIR ]] && node=$(command -v node); then
   merge_overlay "$HERMES_HOME/config.yaml" "$HERE/rea.yaml" "${rea_sets[@]}"
   echo "rea.yaml merged into $HERMES_HOME (rea: $REA_BIN, Ghidra: $GHIDRA_DIR)"
 fi
+
+# goal-supervisor: the plugin in the default profile, which enables it, and
+# the supervisor profile it runs to review each /goal turn.
+install -d "$HERMES_HOME/plugins/goal-supervisor"
+install -m 644 "$HERE/plugins/goal-supervisor/__init__.py" \
+  "$HERE/plugins/goal-supervisor/plugin.yaml" "$HERMES_HOME/plugins/goal-supervisor/"
+merge_overlay "$HERMES_HOME/config.yaml" "$HERE/goal-supervisor.yaml"
+SUPERVISOR_HOME=$HERMES_HOME/profiles/supervisor
+if [[ ! -f $SUPERVISOR_HOME/config.yaml ]]; then
+  "$HERMES" profile create supervisor --no-alias --no-skills \
+    --description "Reviews each /goal turn of the work agent and returns continue/steer/escalate JSON. No file or terminal tools; never grants user-reserved approvals."
+fi
+install_profile "$SUPERVISOR_HOME" "$HERE/supervisor/SOUL.md"
+merge_overlay "$SUPERVISOR_HOME/config.yaml" "$HERE/supervisor/supervisor.yaml"
+homes+=("$SUPERVISOR_HOME")
+echo "goal-supervisor plugin and the supervisor profile installed"
 
 if [[ -x $STUDIO_MCP ]]; then
   ROBLOX_HOME=$HERMES_HOME/profiles/roblox

@@ -106,7 +106,8 @@ goals:
 
 agent:
   # Tool calls per turn: 100, so a /goal turn can explore deeper in one turn.
-  # tool_loop_guardrails (below) stop a turn that repeats a failing call.
+  # tool_loop_guardrails (below) stop a turn that repeats a failing call, and
+  # the goal-supervisor plugin one that repeats the same successful call.
   max_turns: 100
   # Off: verification_required nudges withheld replies and injected
   # "[response interrupted]" markers mid-run.
