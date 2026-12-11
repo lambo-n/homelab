@@ -319,7 +319,7 @@ diffs. Flux decrypts at apply time using an in-cluster key. This is what makes a
 cold start need no network beyond GitHub.
 → `.sops.yaml`, `*.sops.yaml`, `age.key` (gitignored)
 
-**Infisical** `v0.11.20` — system of record for the *other* class of secret: the
+**Infisical** `v0.11.22` — system of record for the *other* class of secret: the
 ones that must stay byte-identical between this cluster and two Cloudflare Worker
 environments. The operator materialises them into Kubernetes Secrets.
 → `kubernetes/apps/infisical/`, `kubernetes/apps/sunfire/infisical/`
@@ -381,7 +381,7 @@ a powered-off cluster delays a month rather than skipping it. Restore-tested,
 not assumed. The restic password is in LastPass as well as SOPS.
 → `kubernetes/apps/sunfire/offsite-backup/`, [`runbooks/OFFSITE-RESTORE.md`](runbooks/OFFSITE-RESTORE.md)
 
-**PostgREST** `v16.6` — turns the database into a REST API so the Worker needs no
+**PostgREST** `v16.8` — turns the database into a REST API so the Worker needs no
 Postgres driver. Reads `postgres-cnpg-rw`. Authenticates callers with a JWT whose
 signing key is the one secret shared with Cloudflare.
 → `kubernetes/apps/sunfire/postgrest/`
@@ -411,8 +411,8 @@ layer split exists to avoid.
 
 ### Observability
 
-**kube-prometheus-stack** chart `94.5.0` — Prometheus `v3.16.0`, Alertmanager
-`v0.35.1`, Grafana `13.3.2`, node-exporter and kube-state-metrics. About 30
+**kube-prometheus-stack** chart `95.0.0` — Prometheus `v3.16.0`, Alertmanager
+`v0.35.1`, Grafana `13.4.0`, node-exporter and kube-state-metrics. About 30
 scrape targets and 245 rules, two thirds of them alerting. Alerts fire and are visible; nothing is pushed anywhere,
 deliberately.
 → `kubernetes/apps/observability/kube-prometheus-stack/`
