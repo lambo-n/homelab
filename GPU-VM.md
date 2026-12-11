@@ -525,11 +525,18 @@ History and the restore-test numbers:
     `providers.llama.models.<preset>.context_length` for any other. Without
     the entry Hermes takes `heretic-3.8` as 256,000 and never compacts before
     the server's 65,536 overflows. Each must equal `ctx-size` in `models.ini`;
-  - compaction at 105k tokens (`compression.threshold_tokens`), about 53%
-    of `heretic-3.8-agent`'s window and under the 75%-of-window floor
-    (~123k on `qwen3.8-27b-agent`); a 90k summary takes 60-90 s. Tool-output
-    pruning with no model call (`proactive_prune_tokens: 48000`) runs before
-    it. On `heretic-3.8` the window's own threshold (55,705) comes first;
+  - compaction at 75% of each preset's window, with no absolute cap
+    (`compression.threshold_tokens: null`; Hermes' default cap is 256,000):
+    ~123k on `qwen3.8-27b-agent`, ~147k on `heretic-3.8-agent` and
+    `uncensored-4`, ~381k on `qwen4-35b-agent`, ~405k on
+    `uncensored-4-agent`. Hermes floors the ratio at 0.75 below 512K
+    windows, so only `uncensored-4-agent` could take a lower value from
+    `compression.model_thresholds`. The summariser reads at most ~40k tokens
+    (160,000 chars) of the region it compacts, sampled evenly, so a later
+    compaction leans more on its anchor index and `session_search`.
+    Tool-output pruning with no model call (`proactive_prune_tokens: 48000`)
+    runs before it. On the 65,536 presets the 64,000 minimum makes the
+    trigger 55,705 (85%);
   - the API key from `LLAMA_API_KEY` in `~/.hermes/.env` (`key_env`), which
     `install.sh` copies from `~/.config/llama/api-key`; not `key_cmd`, which
     breaks `/model` (⚠️ below);

@@ -149,12 +149,16 @@ agent:
 
 compression:
   enabled: true
-  # Below 512K, Hermes floors this at 0.75 (~123k of 163,840).
+  # Percentage only. Below 512K windows Hermes floors this at 0.75 (~123k of
+  # 163,840); 64k windows fire at ~85% via the 64,000 minimum.
   threshold: 0.75
-  # Compress at the lower of the two. 105k ≈ 53% of heretic-3.8-agent's 196,608
-  # window by real prompt tokens, which the status bar shows as ~45% (it reads
-  # ~15k low). A summary at 90k takes 60-90 s, far under the ceilings.
-  threshold_tokens: 105000
+  # null = no absolute cap (Hermes' default cap is 256,000, so it must be
+  # spelled out).
+  threshold_tokens: null
+  # Per-model ratios, longest substring match wins. Only uncensored-4-agent
+  # (540,672) can go below the 0.75 floor for windows under 512K; 0.75 ≈ 405k.
+  model_thresholds:
+    "uncensored-4-agent": 0.75
   # Deterministic tool-output pruning, no model call, before full compaction.
   proactive_prune_tokens: 48000
   proactive_prune_min_result_chars: 4000
