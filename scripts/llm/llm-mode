@@ -1,11 +1,12 @@
 #!/bin/bash
 # Switch the llm VM between normal mode (fast + router), agent-3.8 mode
 # (router only, so qwen3.8-27b-agent gets the whole card), heretic-3.8 mode
-# (router only, with heretic-3.8-agent loaded and whisper stopped),
-# music-instrument mode (fast and whisper, no router: audio.cpp's
-# music-instrument-gen takes the rest) and image mode (sd-server alone:
-# FLUX.2-dev, no other model on the card). The -3.8 modes and presets are
-# Qwen3.8-27B; a later Qwen generation gets its own beside them.
+# (router only, with heretic-3.8-agent loaded and whisper stopped), agent-4
+# and uncensored-4 modes (the same, with qwen4-35b-agent or
+# uncensored-4-agent), music-instrument mode (fast and
+# whisper, no router: audio.cpp's music-instrument-gen takes the rest) and
+# image mode (sd-server alone: FLUX.2-dev, no other model on the card). The -3.8 modes and presets are
+# Qwen3.8-27B, agent-4 and uncensored-4 are Qwen4-35B-A3B.
 # GPU-VM.md F5, Image generation, Music generation.
 # sd-server.service Conflicts= with fast, the router and whisper-server, so
 # starting either side stops the other; llama-fast brings whisper back.
@@ -21,6 +22,10 @@ usage: sudo llm-mode MODE
   agent-3.8         router only; request qwen3.8-27b-agent (163,840 ctx)
   heretic-3.8       router only, heretic-3.8-agent loaded (196,608 ctx);
                     whisper off, no voice STT until normal
+  agent-4           router only, qwen4-35b-agent loaded (507,904 ctx);
+                    whisper off, no voice STT until normal
+  uncensored-4      router only, uncensored-4-agent loaded (540,672
+                    ctx); whisper off, no voice STT until normal
   music-instrument  fast + whisper, router off; then run
                     music-instrument-gen as dev (not through llm-mode)
   image             sd-server alone (FLUX.2-dev)
@@ -30,7 +35,7 @@ USAGE
 
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
-  agent-3.8|heretic-3.8|music-instrument|normal|image|status) ;;
+  agent-3.8|heretic-3.8|agent-4|uncensored-4|music-instrument|normal|image|status) ;;
   *) usage >&2; exit 2 ;;
 esac
 if [ "$(id -u)" -ne 0 ]; then
@@ -48,50 +53,81 @@ unload() {
     -d "{\"model\":\"$1\"}" "$U/models/unload" >/dev/null 2>&1 || true
 }
 
+# Load a preset that needs the card alone: fast and whisper off (the voice
+# satellite has no STT until `llm-mode normal`). Starting the router stops
+# sd-server (Conflicts=); --models-max 1 evicts any other preset on load.
+# Unload every preset but $1 and wait until the router holds none of them.
+# Run before stopping fast: llm-autoswitch starts fast again whenever a
+# shared preset is loaded without it, which would undo the stop (and
+# cancel the whisper-server stop job).
+unload_others() {
+  systemctl -q is-active llama-router || return 0
+  local m busy
+  for _ in $(seq 60); do
+    busy=$(curl -fsS -H @<(hdr) "$U/models" | jq -r --arg k "$1" \
+      '.data[] | select(.id != $k) | select(.status.value != "unloaded") | .id')
+    [ -n "$busy" ] || return 0
+    for m in $busy; do unload "$m"; done
+    sleep 1
+  done
+  echo "presets still loaded after 60 s: $busy" >&2
+  exit 1
+}
+load_alone() {
+  local p=$1 s i
+  unload_others "$p"
+  systemctl stop llama-fast whisper-server
+  systemctl start llama-router
+  for _ in $(seq 60); do
+    curl -fs -o /dev/null "$U/health" && break
+    sleep 1
+  done
+  state() {
+    curl -fsS -H @<(hdr) "$U/models" \
+      | jq -r --arg p "$p" '.data[] | select(.id==$p) | .status.value'
+  }
+  # Any request naming the preset loads it, so it may be up already;
+  # /models/load answers 400 for a running model.
+  s=$(state)
+  if [ "$s" != loaded ] && [ "$s" != loading ]; then
+    curl -fsS -H @<(hdr) \
+      -H 'Content-Type: application/json' \
+      -d "{\"model\":\"$p\"}" "$U/models/load" >/dev/null
+  fi
+  echo "fast and whisper stopped; loading $p..."
+  for i in $(seq 300); do
+    s=$(state)
+    if [ "$s" = loaded ]; then
+      echo "$p loaded alone; request it on :8080"
+      exit 0
+    fi
+    # Allow a few seconds for the router to report "loading" at all.
+    if [ "$s" != loading ] && [ "$i" -gt 5 ]; then
+      echo "$p: $s; see journalctl -u llama-router" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  echo "$p not loaded after 300 s; see journalctl -u llama-router" >&2
+  exit 1
+}
+
 case "${1:-}" in
   agent-3.8)
+    unload_others qwen3.8-27b-agent
     systemctl stop llama-fast
     # Coming from image mode: the router and whisper were stopped by it.
     systemctl start llama-router whisper-proxy
     echo "llama-fast stopped; request model qwen3.8-27b-agent on :8080"
     ;;
   heretic-3.8)
-    # heretic-3.8-agent alone: fast and whisper off (the voice satellite has no
-    # STT until `llm-mode normal`). Starting the router stops sd-server
-    # (Conflicts=); --models-max 1 evicts any other preset on load.
-    systemctl stop llama-fast whisper-server
-    systemctl start llama-router
-    for _ in $(seq 60); do
-      curl -fs -o /dev/null "$U/health" && break
-      sleep 1
-    done
-    # Any request naming heretic-3.8-agent loads it, so it may be up already;
-    # /models/load answers 400 for a running model.
-    s=$(curl -fsS -H @<(hdr) "$U/models" \
-      | jq -r '.data[] | select(.id=="heretic-3.8-agent") | .status.value')
-    if [ "$s" != loaded ] && [ "$s" != loading ]; then
-      curl -fsS -H @<(hdr) \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"heretic-3.8-agent"}' "$U/models/load" >/dev/null
-    fi
-    echo "fast and whisper stopped; loading heretic-3.8-agent..."
-    for i in $(seq 300); do
-      s=$(curl -fsS -H @<(hdr) "$U/models" \
-        | jq -r '.data[] | select(.id=="heretic-3.8-agent") | .status.value')
-      if [ "$s" = loaded ]; then
-        echo "heretic-3.8-agent loaded alone; request it on :8080"
-        exit 0
-      fi
-      # Allow a few seconds for the router to report "loading" at all.
-      if [ "$s" != loading ] && [ "$i" -gt 5 ]; then
-        echo "heretic-3.8-agent: $s; see journalctl -u llama-router" >&2
-        exit 1
-      fi
-      sleep 1
-    done
-    echo "heretic-3.8-agent not loaded after 300 s;" \
-      "see journalctl -u llama-router" >&2
-    exit 1
+    load_alone heretic-3.8-agent
+    ;;
+  agent-4)
+    load_alone qwen4-35b-agent
+    ;;
+  uncensored-4)
+    load_alone uncensored-4-agent
     ;;
   music-instrument)
     # Stable Audio 3 Medium (music-instrument-gen) beside fast and whisper:
@@ -110,9 +146,11 @@ case "${1:-}" in
     exit 1
     ;;
   normal)
-    # Both solo presets fill the card; fast cannot load beside either.
+    # The solo presets fill the card; fast cannot load beside any of them.
     unload qwen3.8-27b-agent
     unload heretic-3.8-agent
+    unload qwen4-35b-agent
+    unload uncensored-4-agent
     sleep 5
     systemctl start llama-router llama-fast
     echo "waiting for llama-fast to load (usually ~10 s)..."
@@ -148,7 +186,7 @@ case "${1:-}" in
     a() { systemctl -q is-active "$1"; }
     if a sd-server; then mode=image
     elif a llama-router && a llama-fast; then mode=normal
-    elif a llama-router; then mode="agent-3.8 or heretic-3.8"
+    elif a llama-router; then mode="solo (agent-3.8, heretic-3.8, agent-4 or uncensored-4)"
     elif a llama-fast; then mode=music-instrument
     else mode="none (nothing running)"
     fi

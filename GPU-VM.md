@@ -13,7 +13,7 @@ state: what's running, how it's configured, and how to reach it.
 
 | | |
 |---|---|
-| Guest | `q35` + OVMF, `cpu host`, 8 vCPU (unpinned — the host has one NUMA node), 64 GiB RAM (`balloon 0` — a passthrough device pins all guest memory) |
+| Guest | `q35` + OVMF, `cpu host`, 8 vCPU (unpinned — the host has one NUMA node), 128 GiB RAM (`balloon 0` — a passthrough device pins all guest memory) |
 | Disks | 32 GiB root on `local-lvm`; 1400 GiB models disk on `llm-pool` (single ZFS disk on `sde`, no redundancy — see [`HARDWARE.md`](HARDWARE.md)) |
 | GPU | Intel Arc Pro B70, 32 GiB VRAM, passed through whole via the `arc-b70` PCI mapping (`hostpci0: mapping=arc-b70,pcie=1`). Host driver `vfio-pci`; no k3s node or other guest sees it |
 | Kernel requirement | `pci=noats` on the **host** kernel command line — passthrough with ATS enabled hard-locks the host. Never remove it while this card is passed through |
@@ -49,7 +49,7 @@ Checking it (on the guest):
 | Command | Healthy |
 |---|---|
 | `sudo dmesg \| grep -i guc` | `Using GuC firmware from xe/bmg_guc_70.bin version 70.72.1` on GT0 and GT1; no `is recommended` line |
-| a chat completion to `:8080/v1` | a correct answer at normal speed (`chat`: ~55 tok/s generation) |
+| a chat completion to `:8080/v1` | a correct answer at normal speed (`chat`: ~79 tok/s generation) |
 
 History: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md) → *GuC firmware override*.
 
@@ -154,37 +154,47 @@ Checking it:
 
 ## The inference stack
 
-`llama.cpp` (`v0.4.1`, built with Intel SYCL/oneAPI — roughly 2× faster than
-Vulkan on this card) running as two systemd services on the guest, both system
-user `llama`, plus an image-generation server that has the card to itself
-(*Image generation* below):
+`llama.cpp` (`1.1.1-dev`, build 2223, commit `d3178706`, built with Intel
+SYCL/oneAPI — roughly 2× faster than Vulkan on this card) running as two
+systemd services on the guest, both system user `llama`, plus an
+image-generation server that has the card to itself (*Image generation*
+below). The services run `/models/src/llama.cpp-live`, a symlink to the
+build's own directory (`llama.cpp-b2223`), so a new build sits beside the
+old one and switching or rolling back is one `ln -sfn`
+([`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md) → 1b):
 
 | Service | Port | Serves | Notes |
 |---|---|---|---|
 | `llama-fast.service` | 8081 | **Qwen3.5-4B**, `-c 8192`, always loaded | thinking disabled, `-n 2048` cap |
-| `llama-router.service` | 8080 | preset models below, `--models-max 1` | loads on first request, evicts the previous preset (LRU) |
+| `llama-router.service` | 8080 | preset models below, `--models-max 1` | loads on first request, evicts the previous preset (LRU); 48 GiB prompt cache in host RAM (`cache-ram`, `models.ini` `[*]`, *Prompt cache* below) |
 | `sd-server.service` + `sd-proxy.service` | 8082 | **FLUX.2-dev**, image mode only | not enabled; `sudo llm-mode image` stops every other model on the card first |
 
 **Router presets**, in `/etc/llama/models.ini`. Adding, renaming or resizing
 one means every step in [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md).
-A preset built on a Qwen 27B carries the Qwen version in its name
-(`qwen3.8-27b`, `heretic-3.8`, and the `agent-3.8`/`heretic-3.8` modes), so
-the next generation's presets sit beside these instead of replacing them:
+A Qwen preset carries the Qwen version in its name (`qwen3.8-27b`,
+`heretic-3.8`, `qwen4-35b`, `uncensored-4`, and the
+`agent-3.8`/`heretic-3.8`/`agent-4`/`uncensored-4` modes), so each
+generation's presets sit beside the last instead of replacing them:
 
 | Preset | Model | Context (beside `fast`) |
 |---|---|---:|
 | `qwen3.8-27b` | Qwen3.8-27B UD-Q6_K_XL | 65,536 (sized to leave room for `whisper-server` — see [`VOICE.md`](VOICE.md)) |
 | `heretic-3.8` | Qwen3.8-27B "Brainwaves HERETIC" NEO-CODER Q6_K (community fine-tune, uncensored), MTP speculative decoding | 65,536 |
+| `qwen4-35b` | Qwen4-35B-A3B UD-Q4_K_XL, engram in host RAM, no MTP | 147,456 |
+| `uncensored-4` | Qwen4-35B-A3B "Uncensored" AD-Q4_K_M (AtomicChat's abliteration, opt-in), engram in host RAM, no MTP | 196,608 |
 | `chat` | Qwen3.6-35B-A3B UD-Q4_K_XL | 262,144 (full) |
 | `humanizer` | [jialinyyzz/humanizer](https://huggingface.co/jialinyyzz/humanizer) 12B Q8_0, rewrites a draft | 8,192 (its limit) |
 | `qwen3.8-27b-agent` | Qwen3.8-27B UD-Q6_K_XL, alone, MTP speculative decoding | 163,840 (`sudo llm-mode agent-3.8` first — stops `llama-fast`) |
 | `heretic-3.8-agent` | the `heretic-3.8` GGUF, alone, MTP speculative decoding | 196,608 (`sudo llm-mode heretic-3.8` loads it) |
+| `qwen4-35b-agent` | the `qwen4-35b` GGUF, alone, no MTP | 507,904 (`sudo llm-mode agent-4` loads it) |
+| `uncensored-4-agent` | the `uncensored-4` GGUF, alone, no MTP | 540,672 (`sudo llm-mode uncensored-4` loads it) |
 
 **`qwen3.8-27b-agent` decodes speculatively with the model's own MTP head**
 (`spec-type = draft-mtp`, two draft tokens, q8_0 draft KV cache): about
 **39 tok/s** generation against 18.5 without it. Code accepts 89–94% of
 drafted tokens; prose about 47%, so prose gains less. Prompt processing is
-unchanged (~477 tok/s on a 135k prompt, so a full window takes minutes).
+unchanged (~660 tok/s on a 68k prompt, so a full window takes minutes),
+and generation holds ~41 tok/s with that 68k prompt in context.
 
 > ⚠️ **The MTP layer's KV cache is why this preset is 163,840, not 195,072.**
 > At 195,072 the load fails with `UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` even
@@ -197,7 +207,7 @@ unchanged (~477 tok/s on a 135k prompt, so a full window takes minutes).
 | `llm_gpu_vram_used_bytes` in `/var/lib/prometheus/node-exporter/llama.prom` with the preset loaded | ≈ 33.2 GB |
 
 **`heretic-3.8` runs MTP beside `fast`.** Its Q6_K is 1.27 GB lighter than
-UD-Q6_K_XL, enough for the draft cache at 65,536: about **38 tok/s**, 93%
+UD-Q6_K_XL, enough for the draft cache at 65,536: about **43 tok/s**, 84%
 acceptance on code, and 29.1 GB on the card with `fast` and `whisper` running
 beside it. Its GGUF embeds an older Qwen template that raises on mid-conversation
 system messages, so the preset uses the patched base template (same tokenizer).
@@ -205,17 +215,99 @@ system messages, so the preset uses the patched base template (same tokenizer).
 **`heretic-3.8-agent` is the same model with the card to itself**, at
 196,608 context, 3× `heretic-3.8`'s. The KV plus MTP draft cache costs about
 46 KiB per token at q8_0, and the lighter weights buy ~27k tokens over
-`qwen3.8-27b-agent`. It holds 33.5 GB on the card (~0.7 GB free) and stays
-there through a 189k-token prompt: ~485 tok/s prefill (about 6.5 min),
-~35 tok/s generation on a short prompt, ~12 tok/s at a full window, 97%
-draft acceptance on code. 180,224 is the fallback if a llama.cpp upgrade
-grows the compute buffers.
+`qwen3.8-27b-agent`. Under a 68k-token prompt it peaks at 31,788 MiB
+(33.3 GB, ~0.9 GB free), prefills at ~657 tok/s and generates ~29 tok/s with
+that prompt in context. 180,224 is the fallback if a llama.cpp upgrade grows
+the compute buffers.
 
 | Check | Healthy |
 |---|---|
 | `sudo llm-mode heretic-3.8` | `heretic-3.8-agent loaded alone` |
 | `curl` `/slots?model=heretic-3.8-agent` | `n_ctx` 196608 |
-| `llm_gpu_vram_used_bytes` with it loaded | ≈ 33.5 GB |
+| `llm_gpu_vram_used_bytes` with it loaded, after a long prompt | ≈ 33.3 GB |
+
+**`qwen4-35b` is Qwen4-35B-A3B**, a mixture-of-experts model with ~3B of
+its 35B parameters active per token and a 20B-parameter n-gram embedding
+(the "engram"). Unsloth's UD-Q4_K_XL comes in two splits: the weights
+(24.7 GB, on the card) and the engram (11.5 GB, `per_layer_token_embd`).
+Part 1 also holds an MTP head, which the presets leave unused (the router
+logs `unused tensor blk.40.nextn…`): drafting with it was no faster on code,
+~40% slower on prose and with a long prompt in context, and its draft cache
+costs 2.5 GB of VRAM. llama.cpp reads any tensor over 4 GiB lazily from the
+memory-mapped file (`--lazy-mode auto`, the default), so the engram lives in
+the guest's page cache and never takes VRAM. Measured on this card: about
+22.9 GiB fixed plus 15.8 KiB per token of context, so it fits far more
+context than the 27B.
+
+| Under a 68,583-token prompt | `qwen4-35b` (147,456, beside `fast` + whisper) | `qwen4-35b-agent` (507,904, alone) |
+|---|---|---|
+| Prompt processing | ~490 tok/s, whisper answering in ~0.55 s | ~490 tok/s |
+| Generation, 68k in context | ~35–55 tok/s | ~40–55 tok/s |
+| Generation, short prompt (code) | ~40–46 tok/s | ~45–51 tok/s |
+| Peak VRAM | 31,450 MiB, 1.2 GB free | 31,656 MiB, 1.0 GB free |
+
+> ⚠️ **SYCL has no kernel for Qwen 4's sparse attention over K/V rows.** At
+> load the router logs `Flash Attention over K/V rows not supported, set to
+> disabled` and takes the mask path (`TOP_K_MASK`), which runs on the card
+> but reads every cached token, so prompt processing and long-context
+> generation slow down as the window fills. That is the cost the CUDA and
+> Vulkan backends avoid; it is a missing kernel, not a misconfiguration.
+> `GGML_SYCL_SPARSE_FA=1` doesn't change it.
+
+> ⚠️ **One long-prompt answer in 22 came back as garbage**, a run of
+> repeated symbols (`**//////…`), with no error logged. It was `uncensored-4`
+> at 196,608 beside `fast` + whisper, and its prefill ran at ~820 tok/s
+> against the usual ~490. Thirteen more full 68k prefills, on that
+> configuration and the others, were all coherent, so the cause is unknown;
+> the likeliest is a numerical fault in the SYCL attention path, which has
+> known NaN cases in `test-backend-ops` (BACKLOG). If an answer is a run of
+> one symbol, send the request again.
+
+| Check | Healthy |
+|---|---|
+| `sudo llm-mode agent-4` | `qwen4-35b-agent loaded alone` |
+| `llm_gpu_vram_used_bytes` with `qwen4-35b-agent` loaded | ≈ 33.1 GB idle. The GGUF is 36.2 GB, so a load that fits at all has left the engram in host RAM |
+
+**`uncensored-4` is an opt-in, uncensored Qwen 4**: AtomicChat's
+[Qwen4-35B-A3B-Uncensored](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)
+AD-Q4_K_M at revision `220263cd`, an abliteration of the base model (the
+refusal direction projected out of the weights). Use `qwen4-35b` unless a
+refusal is in the way. It matched `qwen4-35b` on code (executed against
+tests), arithmetic, logic, facts, strict JSON output and tool calls in spot
+checks, but the publisher's own figures for the method show it drifting from
+the base model (about 5 MMLU points lost on a related build), which a handful
+of checks can't rule out.
+
+Its weights are ~1 GB lighter than Unsloth's, so it takes more context in
+both modes: 196,608 beside `fast` + whisper, 540,672 alone. Its engram is Q5_0
+(14.1 GB), held in host RAM the same way. Like `qwen4-35b` it runs without MTP;
+its MTP head is an older one that accepts even fewer drafts (~65% on code).
+
+| Under a 68,583-token prompt | `uncensored-4` (196,608, beside `fast` + whisper) | `uncensored-4-agent` (540,672, alone) |
+|---|---|---|
+| Prompt processing | ~495 tok/s, whisper answering in ~0.55 s | ~490 tok/s |
+| Generation, 68k in context | ~40–55 tok/s | ~40–55 tok/s |
+| Generation, short prompt (code) | ~40–53 tok/s | ~45–54 tok/s |
+| Peak VRAM | 31,514 MiB, 1.1 GB free | 31,442 MiB, 1.2 GB free |
+
+> ⚠️ **The upstream GGUF aborts on SYCL; the preset loads a patched copy.**
+> AtomicChat stores `blk.1.ple_conv1d.weight` as BF16. SYCL's `supports_op`
+> accepts `CONV_2D_DW` for any kernel type, then asserts F32/F16 in
+> `conv2d-dw.cpp:123` at the first request, and `-ot …=CPU` doesn't avoid
+> it. [`scripts/llm/gguf-bf16-to-f16`](scripts/llm/gguf-bf16-to-f16) converts
+> that one 64 KiB tensor in a copy of part 1
+> (`…-F16conv-00001-of-00002.gguf`, hash in `SHA256SUMS`); part 2 of the same
+> name is a symlink to the original, because llama.cpp finds a split by name.
+> A re-download, or a new revision, needs the script run again on the copy.
+
+| Check | Healthy |
+|---|---|
+| `sha256sum -c SHA256SUMS` in `/models/gguf` | `…Uncensored-AD-Q4_K_M-F16conv-00001-of-00002.gguf: OK` |
+| `sudo llm-mode uncensored-4` | `uncensored-4-agent loaded alone` |
+| A first request to either preset | an answer, not a `GGML_ASSERT` in `journalctl -u llama-router` |
+
+History, the build comparison and the MTP measurements:
+[`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#qwen-4-presets-and-llamacpp-build-2223-2026-12-11).
 
 **`humanizer` takes a draft and returns a rewrite**, nothing else: send the
 draft as the only user message, with no system prompt (`cat draft.txt | llm -m
@@ -226,29 +318,104 @@ versions to `~/humanized/` and lists what each lost or changed. Proofread them:
 it keeps numbers well, but rewords direct quotes and its English can be rough.
 No other model should touch the result, because AI detectors then flag it.
 
+**The four Qwen3.8-27B presets read images**, with the image encoder on the
+CPU (`mmproj`, `mmproj-offload = false` in each). Send an OpenAI-style
+`image_url` content part. A screenshot scaled to 960 px wide is about 510
+image tokens and takes ~17 s to encode; a 1920×1080 one is about 2,070
+tokens and takes roughly four minutes. Scale screenshots down before sending
+them:
+
+```bash
+adb exec-out screencap -p | magick - -resize 960x /tmp/frame.png
+```
+
+The projector is
+`Qwen3.8-27B-TurboFCFusion-735-882-NEO-CODER-MAX-mmproj-F16.gguf` (0.93 GB,
+from the HERETIC fine-tune's repository). It is the base model's vision
+tower, so it serves `qwen3.8-27b` and `qwen3.8-27b-agent` as well. It stays on
+the CPU because on the card it costs ~1.3 GB, and none of these presets has
+that to spare: `heretic-3.8` beside `fast` and whisper ran out of headroom,
+and `heretic-3.8-agent` would have to drop to 163,840. On the GPU an image
+takes ~1 s. The Qwen 4 presets have no projector, so they don't read images.
+
+| Check | Healthy |
+|---|---|
+| A 960-px image with a question, to any 27B preset | a correct answer; `prompt_tokens` ≈ 513 |
+| The same request to `chat`, `humanizer` or a Qwen 4 preset | `500`, `image input is not supported` |
+| `llm_gpu_vram_used_bytes` with a 27B preset loaded | the figure that preset's own check gives |
+
+> ⚠️ **`llm_gpu_vram_used_bytes` counts memory once it is touched.** Right
+> after `sudo llm-mode normal`, `fast` and whisper read ~1.5 GB; after they
+> have served requests, ~5.5 GB. A preset's KV cache likewise grows as
+> its context fills. Judge whether a preset fits from a load after real use,
+> not from a fresh start.
+
+History: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#vision-projector-on-the-27b-presets-2026-12-08).
+
 > ⚠️ **Any request naming another preset evicts it** (`--models-max 1`),
 > including `GET /slots?model=heretic-3.8`, which loads the preset it names.
 > Poll `/slots` only for the preset that is already loaded.
 
 History and the benchmark table: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#mtp-speculative-decoding-on-qwen27-agent-2026-10-15).
 
-`llm-mode agent-3.8|heretic-3.8|music-instrument|normal|image|status` (on the guest)
-switches between the always-on `fast` service, the long-context solo mode,
-image mode, music mode (*Music generation* below) and heretic-3.8 mode.
+`llm-mode agent-3.8|heretic-3.8|agent-4|uncensored-4|music-instrument|normal|image|status`
+(on the guest) switches between the always-on `fast` service, the
+long-context solo modes, image mode and music mode (*Music generation*
+below). **`sudo llm-mode agent-4`** and **`sudo llm-mode uncensored-4`** do
+for `qwen4-35b-agent` and `uncensored-4-agent` what `heretic-3.8` mode does
+for `heretic-3.8-agent`.
 **`sudo llm-mode heretic-3.8`** stops `fast` and `whisper-server` and loads
 `heretic-3.8-agent` through the router's `/models/load`, so it is the only
 model on the card, at 196,608 context. Home Assistant has no speech-to-text
 until `sudo llm-mode normal`.
-`llm_mode` reports both `agent-3.8` and `heretic-3.8` mode as `agent`,
+`llm_mode` reports `agent-3.8`, `heretic-3.8`, `agent-4` and `uncensored-4`
+mode as `agent`,
 because the metric classifies by unit state and both run the router without
 `fast`.
 `llama-fast.service` `Wants=whisper-proxy.service`, so however `fast` starts,
 `whisper-server` and its proxy start with it. All models live in `/models`
 (the `llm-pool` disk) and are checksum-verified against Hugging Face at
-download time, except `heretic-3.8`'s GGUF, which was copied in by hand from
-no pinned upstream revision: its hash is in `/models/gguf/SHA256SUMS`
+download time, except `heretic-3.8`'s GGUF, the vision projector and
+`uncensored-4`'s patched part 1, which match no upstream file: their hashes
+are in `/models/gguf/SHA256SUMS`
 (`sha256sum -c` there). Llama 3.1 8B Q8_0 is also downloaded but not wired into a
 preset today.
+
+**`llm-autoswitch` switches mode on demand**, so a client that changes
+model (`hermes -m`, Hermes' `/model`, `llm -m`) gets the card it needs
+without `sudo llm-mode` first. It polls the router's `/models` once a second
+and, for the preset being loaded or held, does what `llm-mode` would:
+`qwen3.8-27b-agent` stops `fast`; `heretic-3.8-agent`, `qwen4-35b-agent`
+and `uncensored-4-agent` stop `fast` and `whisper-server`; and any other
+preset starts `fast` again (whisper with it).
+A solo preset loaded beside `fast` holds its weights but fails with
+`UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` at its first request, about 20 s after
+the load starts; stopping `fast` takes a second or two, well inside that. It
+reads only `/models`, because a request naming a preset loads it (⚠️ above),
+and with the router stopped (image and music modes) it changes nothing. A new
+solo preset needs its own branch in `scripts/llm/llm-autoswitch`, or the
+script starts `fast` beside it.
+
+Install (on the guest, from a copy of `scripts/llm/`):
+
+```bash
+sudo install -m 755 llm-autoswitch /usr/local/sbin/
+```
+```bash
+sudo install -m 644 llm-autoswitch.service /etc/systemd/system/
+```
+```bash
+sudo systemctl daemon-reload
+```
+```bash
+sudo systemctl enable --now llm-autoswitch.service
+```
+
+| Check | Healthy |
+|---|---|
+| `systemctl is-active llm-autoswitch` | `active` |
+| In normal mode, `hermes -m qwen3.8-27b-agent chat -q "Reply with just OK"`, then `journalctl -u llm-autoswitch -n 5` | `OK`; `qwen3.8-27b-agent requested: stopping llama-fast (agent-3.8 mode)` |
+| Then `llm -m qwen3.8-27b "Reply with just OK"` and `sudo llm-mode status` | `OK`; `mode: normal` |
 
 **Access control:** every model role, every port answers `401` without an API
 key, except `/health`, which answers `200` to anyone on the LAN. Three keys exist in `/etc/llama/api-keys` (owner, cluster, agents), each a
@@ -270,6 +437,54 @@ Ports 9100
 are open to the three k3s node IPs only, so the dev VM cannot reach the Wyoming
 ports directly.
 
+### Prompt cache
+
+**The router keeps 48 GiB of the guest's RAM for saved prompt states**
+(`cache-ram = 49152` in [`scripts/llm/models.ini`](scripts/llm/models.ini)
+`[*]`; llama.cpp's default is 8 GiB). Every preset has a single slot
+(`parallel = 1`). When a request with a different prompt takes it, llama.cpp
+saves the slot's state to this cache. When the first conversation's next
+request arrives, it restores the matching prefix instead of reading it
+again. A restore takes 1–5 s. Reading a 200k-token history from scratch, at
+400–650 tok/s, takes five to eight minutes.
+
+The key sits in `models.ini` rather than in `llama-router.service`'s
+`ExecStart`, because each preset runs as a child process of the router and
+takes its flags from the preset file. `[*]` keys reach every child.
+
+**Why 48 GiB:** one long agent session's state is 4–7 GB (`uncensored-4-agent`
+at 200–330k tokens, `qwen3.8-27b-agent` near its 163,840 window). 48 GiB holds
+two such sessions plus the goal supervisor's. The rest of the guest's 128 GiB
+is for the Qwen 4 engram in the page cache (11.5–14.1 GB) and the OS. All of
+it is pinned, because of the passthrough GPU (`tofu/proxmox/proxmox-llm-vm.tf`).
+
+**The goal supervisor is the main user.** Each review by Hermes'
+goal-supervisor plugin is a fresh 6–10k-token prompt that takes the slot and
+displaces the worker. With the worker's state in the cache, the worker's next
+turn resumes in seconds, not minutes.
+
+> ⚠️ **The cache belongs to the loaded preset's process.** A request that
+> names another preset (`--models-max 1`), a restart of `llama-router` or a
+> reboot empties it, and the next request re-reads its whole history.
+
+> ⚠️ **At the default log level the router logs no line for a save or a
+> restore.** Read it from the numbers: `selected slot by LCP similarity,
+> f_sim_best = 0.33` says only a third of the prompt matched what the slot
+> held, so a `prompt eval` of a few dozen tokens after it means the rest came
+> from the cache. A low `prompt eval` count with `f_sim_best` near 1.0 is
+> ordinary in-slot reuse and proves nothing about the cache.
+
+| Check | Healthy |
+|---|---|
+| `free -g` on the guest | `Mem: total` ≈ 125, swap 0 |
+| With a preset loaded, `ps -eo args \| grep "[l]lama-server.*--alias"` | the arguments include `--cache-ram 49152` |
+| **Restore test:** read files in one Hermes session until it is past 30k tokens; run `hermes chat -q "Reply with just OK"` from another shell; send the first session one more short message (`hermes chat --resume <id> -q …`). Watch `journalctl -u llama-router -f \| grep -E "prompt eval time\|stop processing\|LCP similarity"` | the resumed request's `prompt eval time = … / N tokens` shows N in the tens to low thousands, while `stop processing: n_tokens` is the full 30k+. A 40,146-token session on `qwen3.8-27b-agent` resumed reading 28 tokens in 0.5 s, and a 54,934-token one on `qwen4-35b-agent` reading 26 in 0.45 s. A re-read shows N ≈ the whole context |
+| `free -g` on the guest during a long Qwen 4 session (`sudo llm-mode agent-4`) | *available* stays above 15 GiB, with the engram in the page cache and the prompt cache filling |
+| `journalctl -u llama-router --since -1d \| grep -c "making room for prompt cache entry"` | a handful a day, evicting small entries. Many a day mean the cache is too small for the sessions in use |
+
+History and the restore-test numbers:
+[`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#prompt-cache-and-128-gib-ram-2026-12-11).
+
 ### Consumers
 
 - **Cluster apps** — `http://192.168.50.107:8080/v1` (router) or `:8081/v1`
@@ -287,7 +502,7 @@ ports directly.
   Claude Code is not used against these models: its per-turn prompt is too
   heavy for a 27B model on this card ([`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#claude-code-wrapper-retired-2026-10-14)).
 - **Agent: Hermes Agent** (v2026.9.24, `~/.local/bin/hermes`), against
-  `qwen3.8-27b-agent` by default (`sudo llm-mode agent-3.8` first), or `heretic-3.8`
+  `qwen3.8-27b-agent` by default (`llm-autoswitch` makes room for it), or `heretic-3.8`
   beside `fast` with `hermes -m heretic-3.8` (no mode switch, 65,536 context),
   or `hermes -m heretic-3.8-agent` after `sudo llm-mode heretic-3.8` (196,608).
   It edits with its own `patch`
@@ -300,28 +515,46 @@ ports directly.
   which installs the pinned release and copies them into `~/.hermes/` on any
   Linux machine on the LAN (re-run with `--config-only` after editing any of
   them). The config:
-  - every side task (compression, session search, memory review, `/goal`'s
-    judge) on whichever preset the session runs: each names the provider but
-    no model, so it follows `-m` and `/model`, since a second model would
-    evict the first; the judge gets a 300 s timeout instead of 60 s;
+  - every side task (compression, session search, `/goal`'s judge) on
+    whichever preset the session runs: each names the provider but no model,
+    so it follows `-m` and `/model`, since a second model would evict the
+    first. The judge gets 300 s instead of 60 s, and compression 600 s with
+    thinking off. The background memory review is off: each one is another
+    full-context request on the single slot;
   - each preset's window: `model.context_length` (163,840) for the default,
     `providers.llama.models.<preset>.context_length` for any other. Without
     the entry Hermes takes `heretic-3.8` as 256,000 and never compacts before
     the server's 65,536 overflows. Each must equal `ctx-size` in `models.ini`;
-  - compaction at 64k tokens (`compression.threshold_tokens`) on
-    `qwen3.8-27b-agent`, not the 75%-of-window floor (~123k): at ~477 tok/s
-    prefill a 123k summary takes ~4 min. On `heretic-3.8` the window's own
-    threshold (55,705) comes first;
+  - compaction at 105k tokens (`compression.threshold_tokens`), about 53%
+    of `heretic-3.8-agent`'s window and under the 75%-of-window floor
+    (~123k on `qwen3.8-27b-agent`); a 90k summary takes 60-90 s. Tool-output
+    pruning with no model call (`proactive_prune_tokens: 48000`) runs before
+    it. On `heretic-3.8` the window's own threshold (55,705) comes first;
   - the API key from `LLAMA_API_KEY` in `~/.hermes/.env` (`key_env`), which
     `install.sh` copies from `~/.config/llama/api-key`; not `key_cmd`, which
     breaks `/model` (⚠️ below);
   - non-thinking sampling sent per request in `extra_body`, overriding the
     thinking-mode defaults in `models.ini`;
-  - seven toolsets (file, terminal, memory, session search, skills, todo,
-    clarify); no web, browser, messaging or cron;
-  - `max_turns: 40`, `verify_on_stop: auto`, and standing rules to push back
-    on impossible asks, ask when a term is ambiguous, stay in scope, and never
-    decrypt a secret.
+  - eight toolsets (file, terminal, memory, session search, skills, todo,
+    clarify, vision); no web, browser, messaging or cron. `vision_analyze`
+    goes to the session's own preset (`auxiliary.vision`), like the side
+    tasks above. llama-server takes images only when the preset loads an
+    `mmproj` (vision projector): the four Qwen3.8-27B presets do (*The four
+    Qwen3.8-27B presets read images* above); on `chat`, `humanizer` and the
+    Qwen 4 presets the tool returns an error. Check with
+    `/props?model=qwen3.8-27b-agent` (with the API key):
+    `"modalities":{"vision":true}`;
+  - `goals.max_turns: 40` turns per `/goal`, and `agent.max_turns: 100` tool
+    calls per turn, with `tool_loop_guardrails` stopping a turn after 4
+    identical failures or 6 failures of one tool;
+  - `verify_on_stop: false`: its nudges withheld replies and injected
+    "[response interrupted]" markers mid-run;
+  - `AGENTS.md` and the other instruction files write-protected
+    (`security.protected_instruction_files`);
+  - standing rules to push back on impossible asks, ask when a term is
+    ambiguous, stay in scope, never decrypt a secret, change strategy after a
+    timeout instead of re-running, keep the project's `MEMORY.md` current,
+    and not inventory the toolchain.
 
   History and results: [`archive/HERMES-TRIAL.md`](archive/HERMES-TRIAL.md).
 
@@ -339,7 +572,7 @@ ports directly.
   `memories/MEMORY.md` and `USER.md`.
 
   **Two profiles.** `install.sh` writes the same `config.yaml` and `SOUL.md`
-  to the default profile (`hermes`, no MCP servers) and, only where
+  to the default profile (`hermes`) and, only where
   `~/.local/bin/roblox-studio-mcp` exists, to a `roblox` profile
   (`roblox` or `hermes -p roblox`, `~/.hermes/profiles/roblox/`). That
   wrapper is per machine, not in git: it runs Studio's
@@ -361,9 +594,57 @@ ports directly.
     the project tree is edited as a file, never in Studio, because Rojo
     syncs files into Studio and not back.
 
-  Check with `hermes tools list` (no MCP servers) and `roblox tools list`
+  **REA on the default profile.** Where the `rea` CLI and Ghidra exist,
+  `install.sh` also merges [`rea.yaml`](scripts/llm/hermes/rea.yaml) into
+  the default profile, which otherwise has no MCP servers. It adds REA's MCP
+  server for reverse engineering with Ghidra (and JADX for APKs, where its jar
+  is in `~/.hermes/cache`), with an 1,800 s tool timeout because Ghidra's
+  first analysis of a large stripped binary takes well over 5 min. It also adds
+  a standing rule not to close and reopen a binary after a REA error, which
+  throws the analysis away. The script fills in the per-machine paths, each
+  overridable from the environment: the `rea` script (`command -v rea`, else
+  `~/.npm-global/bin/rea`), `GHIDRA_INSTALL_DIR` (`/opt/ghidra`) and
+  `REA_JAVA_HOME` (`/usr/lib/jvm/java-25-openjdk`: Ghidra 12.2 needs Java 25).
+
+  Check with `hermes tools list` (`rea` where the overlay applied, otherwise
+  no MCP servers) and `roblox tools list`
   (`roblox-studio [include only: …]`, 16 names). The tools reach Studio only
   while Studio is open with the MCP plugin.
+
+  **goal-supervisor on the default profile.** `install.sh` copies the
+  [`goal-supervisor`](scripts/llm/hermes/plugins/goal-supervisor/__init__.py)
+  plugin into `~/.hermes/plugins/`, enables it with
+  [`goal-supervisor.yaml`](scripts/llm/hermes/goal-supervisor.yaml), and
+  creates a `supervisor` profile (no alias, no bundled skills) with its own
+  [`SOUL.md`](scripts/llm/hermes/supervisor/SOUL.md). After each `/goal`
+  turn in the classic CLI, the plugin sends the turn record (tool calls, final
+  reply, `MEMORY.md`, `goal.md`) to `hermes -p supervisor -t todo` on the
+  session's own preset, since a second model would evict the first, and acts
+  on the JSON it returns:
+  - `continue` leaves the turn to Hermes' own goal judge;
+  - `steer` queues an instruction as the next turn;
+  - `escalate` pauses the goal, sends a desktop notification and appends to
+    `~/.hermes/goal-supervisor/escalations.md`.
+
+  A steer that touches a topic reserved for the user (sudo, credentials,
+  editing `AGENTS.md`, retrying a dead end, a change of scope) becomes an
+  escalation, and so does a third stalled steer in a row. Within a turn the
+  plugin blocks an identical call made more than twice with no edit between
+  (three times for `terminal`, more for REA status polls), cuts whole reads
+  of files over 24 KB to 200-line windows, and never interrupts a REA call in
+  flight. A working turn that leaves `MEMORY.md` untouched gets an order to
+  update it, and repeatedly ignored orders escalate. An error or a timeout
+  (240 s) counts as `continue`. A project can add its own reserved topics in
+  `goal-supervisor.json` and standing decisions in `goal-supervisor.md`,
+  both beside `goal.md`. The plugin reaches into Hermes internals
+  (`cli._pending_input`, the goal manager), so check it after any Hermes
+  upgrade. In a session, `/supervisor off|on|status` switches it; its log is
+  `~/.hermes/goal-supervisor/log.jsonl`.
+
+  | Check | Healthy |
+  |---|---|
+  | `hermes plugins list` | `goal-supervisor` `enabled`, source `user` |
+  | `/supervisor status` inside `hermes` | `Goal supervisor: ON (profile 'supervisor', timeout 240s)` |
 
   > ⚠️ **The "ask, don't guess" rules hold only where someone can answer.**
   > With no user (`hermes chat -q`, cron), `clarify` returns "not available"
@@ -731,7 +1012,7 @@ does the reboot, from `llm-reboot.timer` every 10 minutes. It reboots only when
 |---|---|
 | `/var/run/reboot-required` exists | something installed needs it |
 | 03:00–06:00 `America/Los_Angeles` | the VM itself runs on UTC |
-| `llm_mode{mode="normal"} 1` in `llama.prom` | agent-3.8, heretic-3.8, image and music modes are deliberate; a reboot would drop back to normal |
+| `llm_mode{mode="normal"} 1` in `llama.prom` | agent-3.8, heretic-3.8, agent-4, uncensored-4, image and music modes are deliberate; a reboot would drop back to normal |
 | only `llama-fast`, `llama-router` and `whisper-server` hold `/dev/dri/render*` | a job started from a login (a benchmark, `music-instrument-gen`, a test build) or `sd-server` blocks it |
 | no `llamacpp:requests_processing`, and the token counters unchanged for 30 min | catches an agent run pausing between turns |
 | `llama.prom` under 2 minutes old | stale means the busy signals are unknown, so it waits |

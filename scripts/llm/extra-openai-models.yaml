@@ -29,6 +29,19 @@
   api_key_name: llama
   supports_tools: true
 
+- model_id: qwen4-35b
+  model_name: qwen4-35b
+  api_base: "http://127.0.0.1:8080/v1"
+  api_key_name: llama
+  supports_tools: true
+
+# Opt-in, uncensored Qwen 4 (an abliteration of qwen4-35b).
+- model_id: uncensored-4
+  model_name: uncensored-4
+  api_base: "http://127.0.0.1:8080/v1"
+  api_key_name: llama
+  supports_tools: true
+
 # Give it only the draft: `cat draft.txt | llm -m humanizer`.
 - model_id: humanizer
   model_name: humanizer
@@ -45,6 +58,20 @@
 # Needs `sudo llm-mode agent-3.8` first (stops llama-fast); otherwise the load fails.
 - model_id: qwen3.8-27b-agent
   model_name: qwen3.8-27b-agent
+  api_base: "http://127.0.0.1:8080/v1"
+  api_key_name: llama
+  supports_tools: true
+
+# Needs `sudo llm-mode agent-4` first (stops llama-fast); otherwise the load fails.
+- model_id: qwen4-35b-agent
+  model_name: qwen4-35b-agent
+  api_base: "http://127.0.0.1:8080/v1"
+  api_key_name: llama
+  supports_tools: true
+
+# Needs `sudo llm-mode uncensored-4` first (stops llama-fast); otherwise the load fails.
+- model_id: uncensored-4-agent
+  model_name: uncensored-4-agent
   api_base: "http://127.0.0.1:8080/v1"
   api_key_name: llama
   supports_tools: true

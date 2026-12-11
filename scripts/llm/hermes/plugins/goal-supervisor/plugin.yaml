@@ -1,0 +1,9 @@
+name: goal-supervisor
+version: "1.0.0"
+description: "After every /goal turn, asks the 'supervisor' Hermes profile to review the turn and either let the goal loop continue, steer the work agent with a message, or pause the goal and escalate to the user. Decisions reserved for the user always escalate."
+author: local
+provides_hooks:
+  - pre_llm_call
+  - post_llm_call
+  - pre_tool_call
+  - post_tool_call

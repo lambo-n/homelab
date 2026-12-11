@@ -1,0 +1,27 @@
+# Merged over config.yaml into the default profile by install.sh, only where
+# the rea CLI and Ghidra exist (GPU-VM.md → Consumers). install.sh fills in
+# what differs per machine: command (node), args[0] (the rea script),
+# GHIDRA_INSTALL_DIR, JAVA_HOME and, where the jar exists, REA_JADX_MCP_JAR.
+
+mcp_servers:
+  rea:
+    command: node
+    args: [rea, mcp]
+    # Per-server tool-call timeout in seconds (Hermes default 300). Ghidra's
+    # first analysis of a large stripped PE takes well over 5 minutes.
+    timeout: 1800
+    env:
+      # REA's own Ghidra startup/analysis budget; kept under the 1800 s above
+      # so REA reports its own timeout before Hermes cuts the call.
+      REA_GHIDRA_STARTUP_TIMEOUT_MS: "1740000"
+      # Ghidra JVM heap (REA default 2G).
+      GHIDRA_HEADLESS_MAXMEM: 8G
+    enabled: true
+
+agent:
+  coding_instructions:
+    - >-
+      If a REA (mcp__rea__*) call times out or fails, don't close_binary and
+      re-open the same target: closing discards the Ghidra analysis and the
+      next open starts it over. Keep the binary open, report the error with
+      its timings, and ask before retrying.

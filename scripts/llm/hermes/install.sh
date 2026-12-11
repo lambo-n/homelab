@@ -6,12 +6,24 @@
 #   scripts/llm/hermes/install.sh [--config-only]
 #
 # Two profiles, both from config.yaml and SOUL.md:
-#   default  ($HERMES_HOME, `hermes`)  no MCP servers
+#   default  ($HERMES_HOME, `hermes`)  plus rea.yaml (REA's MCP server, for
+#            reverse engineering with Ghidra) only where the rea CLI and
+#            Ghidra exist; otherwise no MCP servers
 #   roblox   (`roblox`, `hermes -p roblox`)  plus roblox.yaml (Roblox Studio's
 #            MCP server with 16 of its tools, SearXNG web search) and the
 #            roblox-studio skill; only where ~/.local/bin/roblox-studio-mcp
 #            exists
+#   supervisor  (`hermes -p supervisor`)  supervisor/SOUL.md and
+#            supervisor/supervisor.yaml: the reviewer the goal-supervisor
+#            plugin calls after each /goal turn. The default profile gets the
+#            plugin (plugins/goal-supervisor) and goal-supervisor.yaml, which
+#            enables it
 # Each keeps its own memory, sessions and skills.
+#
+# REA's paths, each overridable from the environment: the rea script
+# (`command -v rea`, else ~/.npm-global/bin/rea), GHIDRA_INSTALL_DIR
+# (/opt/ghidra), REA_JAVA_HOME (/usr/lib/jvm/java-25-openjdk: Ghidra 12.2
+# needs Java 25), and the JADX jar for APKs, used only if it exists.
 #
 # Needs ~/.config/llama/api-key (mode 600) holding an API key for VM 105's
 # router; copying it there is the owner's step. This script copies it into
@@ -27,6 +39,10 @@ KEY=$HOME/.config/llama/api-key
 # Runs Roblox Studio's bundled StudioMCP.exe --stdio in Vinegar's Wine prefix
 # (the same wrapper Claude Code uses). Per machine, not in git.
 STUDIO_MCP=$HOME/.local/bin/roblox-studio-mcp
+REA_BIN=${REA_BIN:-$(command -v rea || echo "$HOME/.npm-global/bin/rea")}
+GHIDRA_DIR=${GHIDRA_INSTALL_DIR:-/opt/ghidra}
+REA_JAVA_HOME=${REA_JAVA_HOME:-/usr/lib/jvm/java-25-openjdk}
+JADX_JAR=${REA_JADX_MCP_JAR:-$HERMES_HOME/cache/jadx-headless-mcp-0.8.0-all.jar}
 
 if [[ ${1:-} != --config-only ]]; then
   # The tag's own installer, not the site's: that one serves main.
@@ -40,12 +56,13 @@ if [[ ${1:-} != --config-only ]]; then
     --skip-computer-use --non-interactive </dev/null
 fi
 
-# config.yaml, SOUL.md and the humanizer skill into one profile's home.
+# config.yaml, SOUL.md (or the one given) and the humanizer skill into one
+# profile's home.
 install_profile() {
-  local home=$1
+  local home=$1 soul=${2:-$HERE/SOUL.md}
   install -d -m 700 "$home"
   install -m 600 "$HERE/config.yaml" "$home/config.yaml"
-  install -m 644 "$HERE/SOUL.md" "$home/SOUL.md"
+  install -m 644 "$soul" "$home/SOUL.md"
   # Replaces Hermes' bundled humanizer, which has the session's own model do
   # the rewriting. Hermes' skill sync leaves a changed skill alone.
   install -D -m 644 "$HERE/skills/humanizer/SKILL.md" \
@@ -53,32 +70,24 @@ install_profile() {
   echo "config.yaml, SOUL.md and the humanizer skill installed in $home"
 }
 
-homes=("$HERMES_HOME")
-install_profile "$HERMES_HOME"
-
-if [[ -x $STUDIO_MCP ]]; then
-  ROBLOX_HOME=$HERMES_HOME/profiles/roblox
-  # create makes the `roblox` command and seeds the bundled skills; once.
-  if [[ ! -f $ROBLOX_HOME/config.yaml ]]; then
-    "$HERMES" profile create roblox \
-      --description "Roblox Studio work through Studio's MCP server."
-  fi
-  install_profile "$ROBLOX_HOME"
-  # roblox.yaml on top: web search, the MCP server and its tool list. Hermes'
-  # own venv has ruamel.yaml, which keeps config.yaml's comments.
-  "$HERMES_HOME/hermes-agent/venv/bin/python" -I - \
-    "$ROBLOX_HOME/config.yaml" "$HERE/roblox.yaml" "$STUDIO_MCP" <<'PY'
+# An overlay merged into a profile's config.yaml: dicts merge, lists gain the
+# items they lack. Each further PATH=VALUE then sets one dotted path (a
+# number indexes a list). Hermes' own venv has ruamel.yaml, which keeps
+# config.yaml's comments.
+merge_overlay() {
+  local config=$1 overlay=$2
+  shift 2
+  "$HERMES_HOME/hermes-agent/venv/bin/python" -I - "$config" "$overlay" "$@" <<'PY'
 import sys
 from ruamel.yaml import YAML
 
-config, overlay, studio_mcp = sys.argv[1:]
+config, overlay, *sets = sys.argv[1:]
 yaml = YAML()
 yaml.width = 4096
 with open(config) as f:
     base = yaml.load(f)
 with open(overlay) as f:
     extra = yaml.load(f)
-extra["mcp_servers"]["roblox-studio"]["command"] = studio_mcp
 
 def merge(dst, src):
     for key, value in src.items():
@@ -89,10 +98,68 @@ def merge(dst, src):
         else:
             dst[key] = value
 
+def key(node, k):
+    return int(k) if isinstance(node, list) else k
+
 merge(base, extra)
+for item in sets:
+    path, value = item.split("=", 1)
+    *parents, leaf = path.split(".")
+    node = base
+    for k in parents:
+        node = node[key(node, k)]
+    node[key(node, leaf)] = value
 with open(config, "w") as f:
     yaml.dump(base, f)
 PY
+}
+
+homes=("$HERMES_HOME")
+install_profile "$HERMES_HOME"
+
+if [[ -x $REA_BIN && -d $GHIDRA_DIR ]] && node=$(command -v node); then
+  rea_sets=(
+    "mcp_servers.rea.command=$node"
+    "mcp_servers.rea.args.0=$REA_BIN"
+    "mcp_servers.rea.env.GHIDRA_INSTALL_DIR=$GHIDRA_DIR"
+  )
+  if [[ -d $REA_JAVA_HOME ]]; then
+    rea_sets+=("mcp_servers.rea.env.JAVA_HOME=$REA_JAVA_HOME")
+  else
+    echo "warning: $REA_JAVA_HOME missing; REA's Ghidra runs on the default java" >&2
+  fi
+  [[ -f $JADX_JAR ]] && rea_sets+=("mcp_servers.rea.env.REA_JADX_MCP_JAR=$JADX_JAR")
+  merge_overlay "$HERMES_HOME/config.yaml" "$HERE/rea.yaml" "${rea_sets[@]}"
+  echo "rea.yaml merged into $HERMES_HOME (rea: $REA_BIN, Ghidra: $GHIDRA_DIR)"
+fi
+
+# goal-supervisor: the plugin in the default profile, which enables it, and
+# the supervisor profile it runs to review each /goal turn.
+install -d "$HERMES_HOME/plugins/goal-supervisor"
+install -m 644 "$HERE/plugins/goal-supervisor/__init__.py" \
+  "$HERE/plugins/goal-supervisor/plugin.yaml" "$HERMES_HOME/plugins/goal-supervisor/"
+merge_overlay "$HERMES_HOME/config.yaml" "$HERE/goal-supervisor.yaml"
+SUPERVISOR_HOME=$HERMES_HOME/profiles/supervisor
+if [[ ! -f $SUPERVISOR_HOME/config.yaml ]]; then
+  "$HERMES" profile create supervisor --no-alias --no-skills \
+    --description "Reviews each /goal turn of the work agent and returns continue/steer/escalate JSON. No file or terminal tools; never grants user-reserved approvals."
+fi
+install_profile "$SUPERVISOR_HOME" "$HERE/supervisor/SOUL.md"
+merge_overlay "$SUPERVISOR_HOME/config.yaml" "$HERE/supervisor/supervisor.yaml"
+homes+=("$SUPERVISOR_HOME")
+echo "goal-supervisor plugin and the supervisor profile installed"
+
+if [[ -x $STUDIO_MCP ]]; then
+  ROBLOX_HOME=$HERMES_HOME/profiles/roblox
+  # create makes the `roblox` command and seeds the bundled skills; once.
+  if [[ ! -f $ROBLOX_HOME/config.yaml ]]; then
+    "$HERMES" profile create roblox \
+      --description "Roblox Studio work through Studio's MCP server."
+  fi
+  install_profile "$ROBLOX_HOME"
+  # roblox.yaml on top: web search, the MCP server and its tool list.
+  merge_overlay "$ROBLOX_HOME/config.yaml" "$HERE/roblox.yaml" \
+    "mcp_servers.roblox-studio.command=$STUDIO_MCP"
   install -D -m 644 "$HERE/skills/roblox-studio/SKILL.md" \
     "$ROBLOX_HOME/skills/software-development/roblox-studio/SKILL.md"
   echo "roblox.yaml merged and the roblox-studio skill installed in $ROBLOX_HOME"

@@ -38,8 +38,8 @@ Read the `mode:` line:
 - `mode: normal`: go to step 2.
 - `mode: image`: someone is generating images. Don't switch modes; wait, or
   ask the owner.
-- `mode: agent-3.8 or heretic-3.8`: someone has a long-context model session on the
-  GPU. Switching ends it, so ask the owner first.
+- `mode: solo (…)`: someone has a long-context model session on the GPU.
+  Switching ends it, so ask the owner first.
 
 ## 2. Switch to music mode
 

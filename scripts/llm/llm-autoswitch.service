@@ -1,0 +1,13 @@
+# Install: GPU-VM.md → The inference stack. Switches llm-mode on demand when a
+# client asks the router for a preset that needs a different mode.
+[Unit]
+Description=Switch llm-mode to fit the router preset being loaded (homelab GPU-VM.md)
+After=llama-router.service
+
+[Service]
+ExecStart=/usr/local/sbin/llm-autoswitch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

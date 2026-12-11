@@ -19,8 +19,9 @@ SupplementaryGroups=render video
 # reasoning tokens. Sampling is the Qwen3.5-4B card's non-thinking general
 # setting; llama.cpp's own defaults (top-k 40, min-p 0.05, presence 0) are not.
 # Clients can still override any of these per request.
+# llama.cpp-live: the router's build, see llama-router.service.
 ExecStart=/usr/local/bin/llama-oneapi \
-  /models/src/llama.cpp/build-sycl/bin/llama-server \
+  /models/src/llama.cpp-live/build-sycl/bin/llama-server \
   --host 0.0.0.0 --port 8081 \
   --api-key-file /etc/llama/api-keys \
   -m /models/gguf/Qwen3.5-4B-Q8_0.gguf --alias fast \

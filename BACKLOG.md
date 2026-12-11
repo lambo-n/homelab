@@ -23,6 +23,41 @@ fuller context lives. Nothing here is blocking day-to-day operation.
       [`GPU-VM.md`](GPU-VM.md) → *Image generation*, and consider an upstream
       llama.cpp PR (the bug is still in `master`).
 
+- [ ] **Check back on Intel (SYCL) support for Qwen 4.** The Qwen 4 presets
+      run on llama.cpp `1.1.1-dev` build 2223 with three SYCL gaps
+      ([`GPU-VM.md`](GPU-VM.md) → `qwen4-35b`, `uncensored-4`). Every month or
+      two, look at upstream `ggml/src/ggml-sycl/` for:
+      - **A kernel for sparse attention over K/V rows.** Without it the router
+        logs `Flash Attention over K/V rows not supported, set to disabled` and
+        reads every cached token, so long-context speed falls as the window
+        fills. Gone from the log on a new build means it landed.
+      - **A type check in `supports_op` for `CONV_2D_DW`.** With it, the
+        upstream `uncensored-4` GGUF (BF16 `ple_conv1d`) falls back to the CPU
+        instead of aborting, and the patched `…-F16conv-…` copy can go. Not
+        reported upstream yet.
+      - **`FLASH_ATTN_EXT` NaNs** in `test-backend-ops` (4 cases, head size
+        128, f16 KV, fully masked rows). Our presets use q8_0 KV, so they
+        shouldn't hit it, but one Qwen 4 long-prompt answer in 22 came back
+        as garbage with no error ([`GPU-VM.md`](GPU-VM.md) → ⚠️ under
+        `qwen4-35b`). If it recurs, save the request and the router log, and
+        re-run that request on its own to see whether it reproduces.
+
+      Also watch for **Qwen4-27B** (announced, no release date). Each new
+      build goes through [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md)
+      → 1b before it goes live, and after one that changes the SYCL attention
+      path, re-measure MTP: it doesn't pay on Qwen 4 today.
+- [ ] **Keep Hermes' goal judge on the session's preset.** After a
+      goal-supervisor `continue` on an `uncensored-4-agent` run, a
+      ~1,000-token request asked for `qwen3.8-27b-agent` (`config.yaml` →
+      `model.default`). That unloads the worker's model and its prompt cache
+      with it, and the worker re-reads its history: 290 s and 505 s on
+      2026-12-11 (13:26Z, 14:15Z). Probably Hermes' `goal_judge` falling back
+      to `model.default` instead of the `-m` preset. Confirm with a `/goal`
+      run on a non-default preset while watching
+      `journalctl -u llama-router | grep "loading model"`, then fix it in
+      Hermes' config or the plugin. Context: [`GPU-VM.md`](GPU-VM.md) →
+      *Prompt cache*, *goal-supervisor on the default profile*.
+
 - [ ] **Rotate router API key 1** (line 1 of `/etc/llama/api-keys` on VM
       105) and update the clients that use it. It was printed into a session
       transcript. See [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#b70-fan-and-coil-whine-sweep-2026-11-21).
