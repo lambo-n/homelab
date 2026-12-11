@@ -14,10 +14,11 @@
 #            roblox-studio skill; only where ~/.local/bin/roblox-studio-mcp
 #            exists
 #   supervisor  (`hermes -p supervisor`)  supervisor/SOUL.md and
-#            supervisor/supervisor.yaml: the reviewer the goal-supervisor
-#            plugin calls after each /goal turn. The default profile gets the
-#            plugin (plugins/goal-supervisor) and goal-supervisor.yaml, which
-#            enables it
+#            supervisor/supervisor.yaml: the reviewer's instructions, which
+#            the goal-supervisor plugin sends with each /goal turn's review
+#            (the profile itself runs only as the plugin's fallback). The
+#            default profile gets the plugin (plugins/goal-supervisor) and
+#            goal-supervisor.yaml, which enables it
 # Each keeps its own memory, sessions and skills.
 #
 # REA's paths, each overridable from the environment: the rea script
