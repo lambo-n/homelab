@@ -371,18 +371,21 @@ ports directly.
   which installs the pinned release and copies them into `~/.hermes/` on any
   Linux machine on the LAN (re-run with `--config-only` after editing any of
   them). The config:
-  - every side task (compression, session search, memory review, `/goal`'s
-    judge) on whichever preset the session runs: each names the provider but
-    no model, so it follows `-m` and `/model`, since a second model would
-    evict the first; the judge gets a 300 s timeout instead of 60 s;
+  - every side task (compression, session search, `/goal`'s judge) on
+    whichever preset the session runs: each names the provider but no model,
+    so it follows `-m` and `/model`, since a second model would evict the
+    first. The judge gets 300 s instead of 60 s, and compression 600 s with
+    thinking off. The background memory review is off: each one is another
+    full-context request on the single slot;
   - each preset's window: `model.context_length` (163,840) for the default,
     `providers.llama.models.<preset>.context_length` for any other. Without
     the entry Hermes takes `heretic-3.8` as 256,000 and never compacts before
     the server's 65,536 overflows. Each must equal `ctx-size` in `models.ini`;
-  - compaction at 64k tokens (`compression.threshold_tokens`) on
-    `qwen3.8-27b-agent`, not the 75%-of-window floor (~123k): at ~477 tok/s
-    prefill a 123k summary takes ~4 min. On `heretic-3.8` the window's own
-    threshold (55,705) comes first;
+  - compaction at 105k tokens (`compression.threshold_tokens`), about 53%
+    of `heretic-3.8-agent`'s window and under the 75%-of-window floor
+    (~123k on `qwen3.8-27b-agent`); a 90k summary takes 60-90 s. Tool-output
+    pruning with no model call (`proactive_prune_tokens: 48000`) runs before
+    it. On `heretic-3.8` the window's own threshold (55,705) comes first;
   - the API key from `LLAMA_API_KEY` in `~/.hermes/.env` (`key_env`), which
     `install.sh` copies from `~/.config/llama/api-key`; not `key_cmd`, which
     breaks `/model` (⚠️ below);
@@ -395,9 +398,17 @@ ports directly.
     `mmproj` (vision projector), and no preset in `models.ini` loads one
     yet, so until it does the tool returns an error (BACKLOG). Check with
     `/props?model=<preset>` (with the API key): `"modalities":{"vision":true}`;
-  - `max_turns: 40`, `verify_on_stop: auto`, and standing rules to push back
-    on impossible asks, ask when a term is ambiguous, stay in scope, and never
-    decrypt a secret.
+  - `goals.max_turns: 40` turns per `/goal`, and `agent.max_turns: 100` tool
+    calls per turn, with `tool_loop_guardrails` stopping a turn after 4
+    identical failures or 6 failures of one tool;
+  - `verify_on_stop: false`: its nudges withheld replies and injected
+    "[response interrupted]" markers mid-run;
+  - `AGENTS.md` and the other instruction files write-protected
+    (`security.protected_instruction_files`);
+  - standing rules to push back on impossible asks, ask when a term is
+    ambiguous, stay in scope, never decrypt a secret, change strategy after a
+    timeout instead of re-running, keep the project's `MEMORY.md` current,
+    and not inventory the toolchain.
 
   History and results: [`archive/HERMES-TRIAL.md`](archive/HERMES-TRIAL.md).
 
