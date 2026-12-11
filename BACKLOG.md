@@ -23,6 +23,23 @@ fuller context lives. Nothing here is blocking day-to-day operation.
       [`GPU-VM.md`](GPU-VM.md) → *Image generation*, and consider an upstream
       llama.cpp PR (the bug is still in `master`).
 
+- [ ] **Give `qwen3.8-27b-agent` a vision projector, for Hermes' `vision_analyze`.**
+      Hermes' `vision` toolset is on and sends images to the session's own
+      preset (`scripts/llm/hermes/config.yaml` → `auxiliary.vision`), but
+      no preset in `models.ini` sets `mmproj`, so llama-server rejects
+      image input. First confirm with
+      `/props?model=qwen3.8-27b-agent` (`"modalities":{"vision":true}` means done).
+      Otherwise download the Qwen3.8-27B mmproj matching the GGUF, hash it into
+      `/models/gguf/SHA256SUMS`, and add `mmproj = …` to the preset.
+      `qwen3.8-27b-agent` leaves ~1 GiB free, so the projector and its compute
+      buffer may need a smaller `ctx-size`, and `model.context_length` in
+      the Hermes config with it; follow
+      [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md). Test: an
+      Android screenshot resized to 960 px wide
+      (`adb exec-out screencap -p | magick - -resize 960x /tmp/frame.png`)
+      and `vision_analyze` on it reads the on-screen text back. Until then,
+      `uiautomator dump` and `tesseract` cover text, not the game scene.
+
 - [ ] **Rotate router API key 1** (line 1 of `/etc/llama/api-keys` on VM
       105) and update the clients that use it. It was printed into a session
       transcript. See [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#b70-fan-and-coil-whine-sweep-2026-11-21).

@@ -81,11 +81,17 @@ auxiliary:
     timeout: 300
   title_generation:
     enabled: false
+  # vision_analyze on the same preset: llama-server reads images only when
+  # the preset loads an mmproj (vision projector) file in models.ini.
+  # Screenshots are resized to ~960 px wide before analysis (~1k image tokens).
+  vision:
+    provider: llama
+    timeout: 120
 
 # Small fixed prompt: the full default toolset plus system prompt can exceed
-# 32k on its own. No web, browser, vision, image, tts, cron or messaging.
+# 32k on its own. No web, browser, image, tts, cron or messaging.
 platform_toolsets:
-  cli: [file, terminal, memory, session_search, skills, todo, clarify]
+  cli: [file, terminal, memory, session_search, skills, todo, clarify, vision]
 
 agent:
   # A focused task runs in well under 40 tool calls; a runaway one stops.

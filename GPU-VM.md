@@ -352,8 +352,13 @@ ports directly.
     breaks `/model` (⚠️ below);
   - non-thinking sampling sent per request in `extra_body`, overriding the
     thinking-mode defaults in `models.ini`;
-  - seven toolsets (file, terminal, memory, session search, skills, todo,
-    clarify); no web, browser, messaging or cron;
+  - eight toolsets (file, terminal, memory, session search, skills, todo,
+    clarify, vision); no web, browser, messaging or cron. `vision_analyze`
+    goes to the session's own preset (`auxiliary.vision`), like the side
+    tasks above. llama-server takes images only when the preset loads an
+    `mmproj` (vision projector), and no preset in `models.ini` loads one
+    yet, so until it does the tool returns an error (BACKLOG). Check with
+    `/props?model=<preset>` (with the API key): `"modalities":{"vision":true}`;
   - `max_turns: 40`, `verify_on_stop: auto`, and standing rules to push back
     on impossible asks, ask when a term is ambiguous, stay in scope, and never
     decrypt a secret.
