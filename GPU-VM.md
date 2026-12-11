@@ -426,7 +426,7 @@ ports directly.
   `memories/MEMORY.md` and `USER.md`.
 
   **Two profiles.** `install.sh` writes the same `config.yaml` and `SOUL.md`
-  to the default profile (`hermes`, no MCP servers) and, only where
+  to the default profile (`hermes`) and, only where
   `~/.local/bin/roblox-studio-mcp` exists, to a `roblox` profile
   (`roblox` or `hermes -p roblox`, `~/.hermes/profiles/roblox/`). That
   wrapper is per machine, not in git: it runs Studio's
@@ -448,7 +448,20 @@ ports directly.
     the project tree is edited as a file, never in Studio, because Rojo
     syncs files into Studio and not back.
 
-  Check with `hermes tools list` (no MCP servers) and `roblox tools list`
+  **REA on the default profile.** Where the `rea` CLI and Ghidra exist,
+  `install.sh` also merges [`rea.yaml`](scripts/llm/hermes/rea.yaml) into
+  the default profile, which otherwise has no MCP servers. It adds REA's MCP
+  server for reverse engineering with Ghidra (and JADX for APKs, where its jar
+  is in `~/.hermes/cache`), with an 1,800 s tool timeout because Ghidra's
+  first analysis of a large stripped binary takes well over 5 min. It also adds
+  a standing rule not to close and reopen a binary after a REA error, which
+  throws the analysis away. The script fills in the per-machine paths, each
+  overridable from the environment: the `rea` script (`command -v rea`, else
+  `~/.npm-global/bin/rea`), `GHIDRA_INSTALL_DIR` (`/opt/ghidra`) and
+  `REA_JAVA_HOME` (`/usr/lib/jvm/java-25-openjdk`: Ghidra 12.2 needs Java 25).
+
+  Check with `hermes tools list` (`rea` where the overlay applied, otherwise
+  no MCP servers) and `roblox tools list`
   (`roblox-studio [include only: …]`, 16 names). The tools reach Studio only
   while Studio is open with the MCP plugin.
 
