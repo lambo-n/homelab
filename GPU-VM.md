@@ -618,13 +618,35 @@ History and the restore-test numbers:
   creates a `supervisor` profile (no alias, no bundled skills) with its own
   [`SOUL.md`](scripts/llm/hermes/supervisor/SOUL.md). After each `/goal`
   turn in the classic CLI, the plugin sends the turn record (tool calls, final
-  reply, `MEMORY.md`, `goal.md`) to `hermes -p supervisor -t todo` on the
-  session's own preset, since a second model would evict the first, and acts
-  on the JSON it returns:
+  reply, `MEMORY.md`, `goal.md`) as one tool-free request on the session's
+  live preset, since a second model would evict the first. The request goes
+  through Hermes' `auxiliary.goal_judge` routing, like the goal judge, with
+  that `SOUL.md` and the project's `AGENTS.md` as its system prompt. It has
+  no tools, because given even `todo` the local model can loop on tool calls
+  and never print its JSON. Running the profile as an agent
+  (`hermes -p supervisor -t todo`) is only the fallback for a request that
+  fails fast; `GOAL_SUPERVISOR_MODE=agent` forces it. History and test runs:
+  [`archive/HERMES-TRIAL.md`](archive/HERMES-TRIAL.md). The plugin acts on the
+  JSON:
   - `continue` leaves the turn to Hermes' own goal judge;
   - `steer` queues an instruction as the next turn;
   - `escalate` pauses the goal, sends a desktop notification and appends to
     `~/.hermes/goal-supervisor/escalations.md`.
+
+  Each review also sets the next turn's **focus**: one task the agent can
+  finish and check within a turn (`focus`, `focus_check`), plus
+  `goal_adjust` (`none`, `slight`, `significant`) for how far the plan
+  moved. The plugin puts it at the top of the next turn under the unchanged
+  `/goal`. It is not a queued message or a `/subgoal`, so the goal judge
+  still runs and the done criteria stay the user's. Turn 1 runs before any
+  review, so it gets a fixed brief instead: read `goal.md` and `MEMORY.md`,
+  do only the first unfinished step of the plan, record it and end the turn.
+  Keep `/goal` itself the broad end goal, with the plan in `goal.md`: the
+  judge marks the goal done against its text, and the supervisor cannot widen
+  it. After a failed or stalled turn, or four turns on one focus, the
+  supervisor is told to make the next task smaller. A focus that touches a
+  reserved topic or the goal's scope escalates instead; `/supervisor status`
+  and `~/.hermes/goal-supervisor/focus.json` show the current one.
 
   A steer that touches a topic reserved for the user (sudo, credentials,
   editing `AGENTS.md`, retrying a dead end, a change of scope) becomes an
@@ -632,7 +654,15 @@ History and the restore-test numbers:
   plugin blocks an identical call made more than twice with no edit between
   (three times for `terminal`, more for REA status polls), cuts whole reads
   of files over 24 KB to 200-line windows, and never interrupts a REA call in
-  flight. A working turn that leaves `MEMORY.md` untouched gets an order to
+  flight. A turn that keeps re-sending a blocked call is interrupted with an
+  order to checkpoint and switch approach; the goal keeps running. A tool call
+  that hits Hermes' 420 s tool deadline is interrupted the same way, with the
+  plugin's call on it: a long-running process run in the foreground (a game
+  client, GUI app, server or log follower, matched on each command's own
+  program) is told to go in `terminal(background=true)` and be observed with
+  separate calls; anything else may be hanging and is to be diagnosed, not
+  re-run. Either way the agent records the lesson in `MEMORY.md` first. A
+  working turn that leaves `MEMORY.md` untouched gets an order to
   update it, and repeatedly ignored orders escalate. An error or a timeout
   (240 s) counts as `continue`. A project can add its own reserved topics in
   `goal-supervisor.json` and standing decisions in `goal-supervisor.md`,

@@ -1,7 +1,10 @@
 # Merged over config.yaml into the supervisor profile by install.sh. The
-# goal-supervisor plugin runs it as `hermes -p supervisor -z <turn record> -t
-# todo`: it reads the record it is given and replies with JSON, so -t todo
-# leaves it no file or terminal tools whatever platform_toolsets says.
+# goal-supervisor plugin normally reads only this profile's SOUL.md and sends
+# each review as one tool-free request on the session's live preset
+# (auxiliary goal_judge routing). It runs the profile itself, as
+# `hermes -p supervisor -z <turn record> -t todo`, only as a fallback when that
+# request fails fast (or with GOAL_SUPERVISOR_MODE=agent); -t todo leaves it
+# no file or terminal tools whatever platform_toolsets says.
 agent:
   # Capped below the work agent's 100: a review is one reply, not a task.
   max_turns: 50

@@ -114,7 +114,65 @@ def _reserved_question_in(response: str) -> str | None:
 # ---------------------------------------------------------------- state
 _lock = threading.Lock()
 _state: dict = {"goal_key": None, "consecutive_steers": 0, "total_steers": 0, "recent": [],
-                "mem_hash_at_turn_start": None, "turns_without_memory": 0}
+                "mem_hash_at_turn_start": None, "turns_without_memory": 0,
+                "focus": None,   # {"goal_key", "task", "check", "adjust", "turns", "set_at"}: see _turn_focus_block
+                "reviewed": set()}   # goal keys the supervisor has reviewed at least once (this process)
+
+FOCUS_FILE = STATE_DIR / "focus.json"
+FOCUS_MAX_TURNS = 4   # turns on one unchanged focus before the review record flags it as too big
+
+
+def _goal_key(session_id, goal) -> str:
+    return f"{session_id}:{goal}"
+
+
+def _current_focus(goal_key: str) -> dict | None:
+    """The supervisor's focus for this goal; reloaded from focus.json after a restart."""
+    f = _state.get("focus")
+    if f is None:
+        try:
+            f = json.loads(FOCUS_FILE.read_text(encoding="utf-8"))
+            _state["focus"] = f
+        except Exception:
+            return None
+    return f if f.get("goal_key") == goal_key and f.get("task") else None
+
+
+def _save_focus(f: dict | None) -> None:
+    _state["focus"] = f
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        if f is None:
+            FOCUS_FILE.unlink(missing_ok=True)
+        else:
+            FOCUS_FILE.write_text(json.dumps(f, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        logger.debug("goal-supervisor: focus write failed", exc_info=True)
+
+
+def _first_turn_brief(goal: str) -> str:
+    """Turn 1 of a goal has no supervisor focus yet (the first review runs after it). Without one, a local
+    model tends to attempt the whole goal at once; this fixed brief scopes the turn with no extra model call."""
+    return ("[Supervisor brief for the FIRST turn of this goal] The overall goal is: " + _clip(goal, 300) + "\n"
+            "Don't try to do all of it this turn. First read "
+            f"{_goal_md_path()} and {_memory_path()} if they exist. Then do only the first unfinished step of "
+            "goal.md's plan (or, with no plan, the single smallest step that produces evidence toward the goal), and "
+            "check it. Update MEMORY.md (create it if missing: Current State, Verified Findings, Confirmed Dead Ends, "
+            "Session Log) and end the turn with what you found. From the next turn on, the supervisor gives you one "
+            "task per turn.")
+
+
+def _turn_focus_block(f: dict, goal: str) -> str:
+    """Per-turn brief for the work agent: the overall goal stays as set; this turn does one scoped task."""
+    text = ("[Supervisor focus for THIS turn] The overall goal is unchanged: " + _clip(goal, 300) + "\n"
+            f"This turn, do only this task: {f['task']}\n")
+    if f.get("check"):
+        text += f"Done when: {f['check']}\n"
+    text += ("Stay inside this task: don't re-check, re-read or start other parts of the goal this turn. When it is "
+             "done and checked, update MEMORY.md and end the turn with what you found; the supervisor picks the next "
+             "task. If the task turns out wrong, impossible, or needs a decision from the user, say why in your reply "
+             "and end the turn instead of working around it.")
+    return text
 
 
 def _memory_path() -> Path:
@@ -212,7 +270,18 @@ def _goal_summary(state) -> str:
     return "\n".join(parts)
 
 
-def _build_prompt(state, user_message: str, response: str, history: list, cwd: Path, mem_changed: bool | None = None) -> str:
+def _focus_status(f: dict | None) -> str:
+    if not f:
+        return "(none yet: this turn worked from the plain goal prompt. Set a focus for the next turn.)"
+    s = f"Task: {f['task']}\nDone when: {f.get('check') or '(not given)'}\nTurns on this focus: {f.get('turns', 0)}"
+    if f.get("turns", 0) >= FOCUS_MAX_TURNS:
+        s += (f"\nThis focus has run {f['turns']} turns without being replaced: it is probably too big or wrong. "
+              "Split it into a smaller step or change it.")
+    return s
+
+
+def _build_prompt(state, user_message: str, response: str, history: list, cwd: Path, mem_changed: bool | None = None,
+                  focus: dict | None = None) -> str:
     recent = "\n".join(f"- {r}" for r in _state["recent"][-5:]) or "- (none yet)"
     prompt = f"""You are reviewing ONE finished turn of the work agent's /goal run. Reply with ONLY the JSON object described in your instructions.
 
@@ -225,6 +294,9 @@ Consecutive steers so far: {_state['consecutive_steers']} (more than {MAX_CONSEC
 
 ## Message that started this turn
 {_clip(user_message or '', 2500)}
+
+## Turn focus you set last review (what this turn was asked to do)
+{_focus_status(focus)}
 
 ## Tool calls this turn
 {_turn_trace(history)}
@@ -251,7 +323,43 @@ Consecutive steers so far: {_state['consecutive_steers']} (more than {MAX_CONSEC
 
 
 # ---------------------------------------------------------------- supervisor call
+SUPERVISOR_MODE = os.environ.get("GOAL_SUPERVISOR_MODE", "direct")   # direct | agent
+SUPERVISOR_SOUL = Path.home() / ".hermes" / "profiles" / SUPERVISOR_PROFILE / "SOUL.md"
+
+
 def _run_supervisor(prompt: str, cwd: Path, model: str | None = None) -> dict:
+    """One review. "direct" (default) is a single tool-free completion through Hermes' auxiliary client, the way
+    the stock goal judge is called. "agent" runs the supervisor profile as a one-shot agent; with even one
+    toolset (todo) the local model sometimes loops on tool calls and never prints its JSON (1/4 of live reviews
+    on the original prompt, 3/7 with the focus fields, 2026-12-11). Direct falls back to agent on any error."""
+    if SUPERVISOR_MODE == "direct":
+        t0 = time.monotonic()
+        try:
+            return _run_supervisor_direct(prompt, cwd)
+        except Exception as exc:
+            if time.monotonic() - t0 > 60:
+                # A slow failure (timeout) leaves no budget for a second full review: fail open instead.
+                raise subprocess.TimeoutExpired("supervisor-direct", SUPERVISOR_TIMEOUT) from exc
+            logger.warning("goal-supervisor: direct review failed (%s); falling back to the agent run", exc)
+    return _run_supervisor_agent(prompt, cwd, model)
+
+
+def _run_supervisor_direct(prompt: str, cwd: Path) -> dict:
+    from agent.auxiliary_client import call_llm
+    system = SUPERVISOR_SOUL.read_text(encoding="utf-8")
+    agents_md = cwd / "AGENTS.md"
+    if agents_md.exists():   # the agent run had the project's AGENTS.md in context; keep that
+        system += "\n\n## AGENTS.md (the project's rules, user-owned)\n" + _read(agents_md, 12000)
+    resp = call_llm(   # auxiliary.goal_judge routing: same llama preset as the worker, no model swap
+        task="goal_judge",
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        temperature=0.3, max_tokens=3000, timeout=SUPERVISOR_TIMEOUT,
+    )
+    text = (resp.choices[0].message.content or "") if getattr(resp, "choices", None) else ""
+    return _parse(text) | {"_exit": 0, "_raw": text[-1500:], "_stderr": "", "_mode": "direct"}
+
+
+def _run_supervisor_agent(prompt: str, cwd: Path, model: str | None = None) -> dict:
     hermes = shutil.which("hermes") or str(Path.home() / ".local/bin/hermes")
     env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME",)}
     env["GOAL_SUPERVISOR_CHILD"] = "1"
@@ -279,9 +387,14 @@ def _parse(text: str) -> dict:
                         "message": str(obj.get("message", ""))[:4000],
                         "memory": str(obj.get("memory", ""))[:3000],
                         "goal_md": str(obj.get("goal_md", ""))[:2000],
-                        "subgoal": str(obj.get("subgoal", ""))[:600]}
+                        "subgoal": str(obj.get("subgoal", ""))[:600],
+                        "focus": str(obj.get("focus", "") or "")[:700],
+                        "focus_check": str(obj.get("focus_check", "") or "")[:400],
+                        "goal_adjust": (str(obj.get("goal_adjust", "") or "none").strip().lower()
+                                        if str(obj.get("goal_adjust", "")).strip().lower() in ("none", "slight", "significant")
+                                        else "none")}
     return {"decision": "continue", "reason": "unparseable supervisor reply (fail-open)", "message": "", "memory": "",
-            "goal_md": "", "subgoal": "", "_parse_failed": True}
+            "goal_md": "", "subgoal": "", "focus": "", "focus_check": "", "goal_adjust": "none", "_parse_failed": True}
 
 
 # ---------------------------------------------------------------- actions
@@ -467,47 +580,139 @@ def _large_read_clamp(args: dict) -> int | None:
 BLOCKS_BEFORE_INTERRUPT = 2       # re-sent blocked calls before the turn is interrupted and the goal paused
 
 
-def _interrupt_stuck_turn(ctx, tool_name: str, a: dict) -> None:
-    """The model keeps re-sending a call the guard already blocked: end the turn instead of letting it spin.
-    An injected message mid-turn interrupts the agent and runs as the next turn. Hermes does NOT pause the goal
-    for this: its pause-on-interrupt is skipped when a real message is queued, so pause it here explicitly."""
+def _interrupt_turn(ctx, msg: str, log_entry: dict, say: str) -> None:
+    """Send a non-queued interrupt (like the user typing mid-run): it stops the current turn and runs as the
+    next turn, WITHOUT pausing the goal — Hermes skips its pause-on-interrupt when a real message is queued.
+    Deferred while a REA call is in flight (an interrupt would cut the analysis off)."""
     if _turn.get("interrupted"):
         return
     with _lock:
         if _turn.get("rea_inflight"):
             if _turn.get("deferred_interrupt") is None:
-                _turn["deferred_interrupt"] = (tool_name, a)
-                _log({"guard": "interrupt_deferred", "tool": tool_name, "args": _clip(json.dumps(a), 300),
+                _turn["deferred_interrupt"] = (msg, log_entry, say)
+                _log({**log_entry, "guard": "interrupt_deferred", "for": log_entry.get("guard"),
                       "rea_inflight": len(_turn["rea_inflight"])})
             return
-    paused = False
-    try:
-        mgr = ctx._manager._cli_ref._get_goal_manager()
-        if mgr is not None and mgr.is_active():
-            mgr.pause(reason="supervisor: blocked-call loop")
-            paused = True
-    except Exception:
-        logger.warning("goal-supervisor: could not pause goal on interrupt", exc_info=True)
-    what = f"{tool_name}({_clip(json.dumps(a), 200)})"
-    msg = ("[Supervisor] Stopped your turn: you kept re-sending a tool call the guard had already blocked: "
-           f"{what}. The goal is paused. Do ONLY this now, with no searches: update MEMORY.md with what you were "
-           "looking for, what the searches returned, Current State and one Session Log line. Then say in one "
-           "paragraph what you need next. The user will resume the goal.")
     try:
         ok = ctx.inject_message(msg)
     except Exception:
         ok = False
     _turn["interrupted"] = ok   # if injection failed, blocking every later call would just spin the turn
-    _log({"guard": "interrupt", "tool": tool_name, "args": _clip(json.dumps(a), 300), "injected": ok,
-          "paused": paused})
-    try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        with ESCALATIONS_FILE.open("a", encoding="utf-8") as f:
-            f.write(f"\n## {time.strftime('%Y-%m-%d %H:%M')} — turn interrupted (blocked-call loop)\n{what}\n")
-    except Exception:
-        pass
-    _notify("Hermes goal paused — tool loop", f"Agent kept re-sending blocked call {what}")
-    _say(f"🛑 Supervisor guard: agent kept re-sending a blocked call; interrupting and pausing the goal.")
+    _log({**log_entry, "injected": ok, "paused": False})
+    _say(say)
+
+
+def _interrupt_stuck_turn(ctx, tool_name: str, a: dict) -> None:
+    """The model kept re-sending a call the guard already blocked: interrupt so it checkpoints to MEMORY.md
+    and switches approach, then the goal loop continues on its own."""
+    what = f"{tool_name}({_clip(json.dumps(a), 200)})"
+    msg = ("[Supervisor] You have re-sent the same tool call several times with nothing changing in between: "
+           f"{what}. Repeating it will not return anything new. First, checkpoint to MEMORY.md (and goal.md if the "
+           "plan changed): Current State, what this lead found or ruled out (with evidence), and one Session Log "
+           "line. Then continue the goal with a DIFFERENT approach — a different path/pattern/tool, or the next "
+           "step in your plan. The goal is still running; you do not need to wait for the user.")
+    _interrupt_turn(ctx, msg, {"guard": "interrupt", "tool": tool_name, "args": _clip(json.dumps(a), 300)},
+                    "↪ Supervisor: agent repeated a blocked call; nudged it to checkpoint and switch approach (goal still running).")
+
+
+# ---------------------------------------------------------------- tool timeout (post_tool_call)
+# Hermes abandons a tool call after the executor deadline (timeouts.tools.sequential_call /
+# concurrent_batch, 420 s by default) and reports status="timeout". Two different causes need two different
+# fixes, so the supervisor first decides which one it is:
+#   foreground_process: the command starts something that keeps running until closed (a game client, GUI app,
+#     server, log follower). The call can never return, and while it blocks the agent cannot observe the very
+#     behaviour it launched it for. Fix: start it with terminal(background=true) and observe with other calls.
+#   hang: a command/tool that should have finished did not (waiting on stdin or a prompt, a lock, the network,
+#     an unbounded search). Fix: diagnose, don't re-run it as-is.
+# Matched per pipeline segment against "<executable basename> <args>" (env assignments and wrappers stripped), so
+# a path or search term that merely mentions e.g. "roblox" or "server" does not count.
+_FOREGROUND_PATTERNS = [
+    (r"^(wine|wine64|vinegar|sober|steam|scrcpy|gamescope|blender|emulator|mk-0|mk-661|cordial|roblox\S*|\S+\.exe)\b",
+     "launches a desktop/game application"),
+    (r"^(flatpak\s+run|waydroid\s+(show-full-ui|session\s+start))\b", "launches a desktop application"),
+    (r"^((npm|pnpm|yarn|bun)\s+(run\s+)?(dev|start|serve|watch)|vite(?!\s+build)|next\s+dev|uvicorn|gunicorn|llama-server"
+     r"|flask\s+run|rojo\s+serve|python3?\s+-m\s+http\.server|\S+\s+runserver|\S*serve)\b", "starts a server"),
+    (r"^(docker(-|\s+)compose\s+up|docker\s+run)\b(?!.*\s(-d|--detach)\b)", "runs a container in the foreground"),
+    (r"^(socat|nc\s+-\w*l|ssh\b.*\s-\w*[NLR]\b)", "opens a long-lived listener/tunnel"),
+    (r"^(tail\s+-\w*[fF]|journalctl\b.*\s-\w*f\b|(adb\s+)?logcat\b(?!.*\s-d\b)|watch\s|inotifywait\b.*\s-\w*m\b|tcpdump|mitm(proxy|dump))"
+     r"|\s--(follow|watch)\b", "follows/watches output until stopped"),
+    (r"^(sleep\s+inf|ping\b(?!.*\s-c\s)|h?top\b|gdb\b(?!.*--?batch)|strace\b.*\s-p\b)", "runs until stopped"),
+]
+_FOREGROUND_RE = [(re.compile(p, re.I), why) for p, why in _FOREGROUND_PATTERNS]
+_WRAPPERS = {"sudo", "env", "nohup", "exec", "setsid", "stdbuf", "nice", "ionice", "command", "time", "xvfb-run", "dbus-run-session"}
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _segments(cmd: str):
+    """(core, display) per pipeline segment: core = "<exe basename> <args>", display = a DISPLAY var was set."""
+    import shlex
+    for seg in re.split(r"&&|\|\||[;|\n]", cmd):
+        try:
+            toks = shlex.split(seg)
+        except ValueError:
+            toks = seg.split()
+        display = False
+        while toks and (_ENV_ASSIGN.match(toks[0]) or toks[0] in _WRAPPERS or toks[0].startswith("-")):
+            display = display or toks[0].startswith(("DISPLAY=", "WAYLAND_DISPLAY="))
+            toks = toks[1:]
+        if toks and toks[0] not in ("cd", "echo", "export", "pushd", "source", "."):
+            yield " ".join([os.path.basename(toks[0])] + toks[1:]), display
+
+
+def _classify_timeout(tool_name: str, a: dict) -> tuple[str, str]:
+    """('foreground_process' | 'hang', evidence) for a tool call the executor abandoned at its deadline."""
+    if tool_name == "terminal" and not a.get("background"):
+        for core, display in _segments(str(a.get("command") or "")):
+            for rx, why in _FOREGROUND_RE:
+                m = rx.search(core)
+                if m:
+                    return "foreground_process", f"the command {why} (`{_clip(core, 80)}`)"
+            if display:
+                return "foreground_process", f"the command sets DISPLAY/WAYLAND_DISPLAY, i.e. opens a window (`{_clip(core, 80)}`)"
+        if a.get("pty"):
+            return "foreground_process", "it is an interactive pty session run in the foreground"
+    return "hang", "it is not a known long-running launcher, server or follower, so it should have returned"
+
+
+def _timeout_message(tool_name: str, a: dict, kind: str, evidence: str, secs: float) -> str:
+    cmd = str(a.get("command") or "") if tool_name == "terminal" else ""
+    what = f"terminal: {_clip(cmd, 300)}" if cmd else f"{tool_name}({_clip(json.dumps(a), 300)})"
+    head = (f"[Supervisor] A tool call hit the {secs:.0f} s tool time limit and was abandoned:\n  {what}\n"
+            f"Supervisor's determination: {'LONG-RUNNING PROCESS RUN IN THE FOREGROUND' if kind == 'foreground_process' else 'THE TOOL CALL MAY BE MISBEHAVING / HANGING'} — {evidence}.\n\n")
+    if kind == "foreground_process":
+        body = ("This command starts a process that keeps running until it is closed, so a foreground call can never "
+                "return: it blocks you for the whole time limit, and while it blocks you cannot observe or test the "
+                "very behaviour you launched it for.\n"
+                "Before doing anything else:\n"
+                "1. Commit this to MEMORY.md under Verified Findings as a standing rule (this timeout is the evidence): "
+                f"\"Running `{_clip(cmd, 160) or tool_name}` in the foreground blocks the tool until the {secs:.0f} s limit; "
+                "start it with terminal(background=true) and observe it with separate calls.\" Add one Session Log line.\n"
+                f"2. Check whether it is still running from the abandoned call (process(action=\"list\") or "
+                "`pgrep -af <name>`) so you don't start a second copy.\n"
+                "3. (Re)start it with terminal(background=true) (add notify_on_complete=true only if it exits on its own), "
+                "then evaluate its behaviour with separate tool calls while it runs: its log file, "
+                "process(action=\"poll\"), screenshots, or the matching MCP tools.\n")
+    else:
+        body = ("A call that should finish ran for the whole time limit. Do NOT re-run it unchanged.\n"
+                "Before moving on:\n"
+                "1. Commit this to MEMORY.md under Verified Findings (\"`<call>` hung for the full limit\", with the cause "
+                "marked as a hypothesis until you confirm it), plus one Session Log line.\n"
+                "2. Diagnose why it hung: is it waiting for input or a prompt (use </dev/null, --yes/--non-interactive), "
+                "a lock, the network, a stuck MCP server, or an unbounded search/output (narrow the path, add "
+                "`timeout N`, `| head`)? Check whether it is still running and stop only what you started.\n"
+                "3. If it is a legitimate bounded job that just needs more than the limit, run it with "
+                "terminal(background=true, notify_on_complete=true) and poll it instead of waiting in the foreground.\n")
+    return head + body + "The goal is still running; continue it after these steps. You do not need to wait for the user."
+
+
+def _on_tool_timeout(ctx, tool_name: str, a: dict, duration_ms) -> None:
+    secs = (duration_ms or 0) / 1000 or 420.0
+    kind, evidence = _classify_timeout(tool_name, a)
+    _interrupt_turn(ctx, _timeout_message(tool_name, a, kind, evidence, secs),
+                    {"guard": "tool_timeout", "tool": tool_name, "kind": kind, "evidence": evidence,
+                     "secs": round(secs, 1), "args": _clip(json.dumps(a), 300)},
+                    f"⏱  Supervisor: {tool_name} hit the {secs:.0f} s limit ({kind.replace('_', ' ')}); "
+                    "interrupted with guidance (goal still running).")
 
 
 def _make_pre_tool_call(ctx):
@@ -549,7 +754,8 @@ def _blocked(ctx, key: str, tool_name: str, a: dict, message: str) -> dict:
     return {"action": "block", "message": message}
 
 
-def _on_post_tool_call(tool_name=None, args=None, result=None, status=None, tool_call_id=None, ctx=None, **_kw):
+def _on_post_tool_call(tool_name=None, args=None, result=None, status=None, tool_call_id=None, ctx=None,
+                       error_type=None, duration_ms=None, **_kw):
     if os.environ.get("GOAL_SUPERVISOR_CHILD") or not tool_name:
         return None
     a = _args_dict(args)
@@ -560,7 +766,10 @@ def _on_post_tool_call(tool_name=None, args=None, result=None, status=None, tool
             if deferred is not None:
                 _turn["deferred_interrupt"] = None
         if deferred is not None and ctx is not None:
-            _interrupt_stuck_turn(ctx, *deferred)   # the REA call has returned; now stop the loop
+            _interrupt_turn(ctx, *deferred)   # the REA call has returned; now stop the loop
+    if (status == "timeout" or error_type == "tool_timeout") and ctx is not None and not DISABLED_FLAG.exists():
+        _on_tool_timeout(ctx, tool_name, a, duration_ms)
+        return None
     if tool_name in MUTATING_TOOLS and status in (None, "ok", "success", "completed"):
         # An edit is progress: identical re-checks are legitimate again. Not for no-op patches or MEMORY.md
         # notes: the work agent re-sends those between blocked calls, which reset the guard every time.
@@ -592,7 +801,14 @@ def _make_turn_start(ctx):
         try:
             mgr = cli._get_goal_manager() if cli is not None else None
             if mgr is not None and mgr.is_active():
-                return {"context": _memory_reminder()}
+                parts = [_memory_reminder()]
+                key = _goal_key(_kw.get("session_id"), mgr.state.goal)
+                f = _current_focus(key)
+                if f:
+                    parts.insert(0, _turn_focus_block(f, mgr.state.goal))
+                elif key not in _state["reviewed"]:
+                    parts.insert(0, _first_turn_brief(mgr.state.goal))
+                return {"context": "\n\n".join(parts)}
         except Exception:
             pass
         return None
@@ -619,10 +835,12 @@ def _make_hook(ctx):
 
         t0 = time.monotonic()
         state = mgr.state
-        goal_key = f"{session_id}:{state.goal}"
+        goal_key = _goal_key(session_id, state.goal)
         with _lock:
             if _state["goal_key"] != goal_key:
                 _state.update(goal_key=goal_key, consecutive_steers=0, total_steers=0, recent=[])
+        focus = _current_focus(goal_key)
+        _state["reviewed"].add(goal_key)   # turn 1 is over: later turns get the supervisor's focus, not the brief
         cwd = Path(os.environ.get("TERMINAL_CWD") or os.getcwd())
         base = {"session": session_id, "turns_used": state.turns_used}
 
@@ -637,7 +855,7 @@ def _make_hook(ctx):
 
         _say("👁  Supervisor reviewing this turn…")
         try:
-            prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed)
+            prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed, focus)
             result = _run_supervisor(prompt, cwd, model)
         except subprocess.TimeoutExpired:
             _log(base | {"decision": "continue", "reason": f"supervisor timed out after {SUPERVISOR_TIMEOUT}s (fail-open)"})
@@ -687,6 +905,19 @@ def _make_hook(ctx):
                            f"> goal.md: {_clip(proposed_goal_md, 500)}\n> worker goal: {_clip(proposed_subgoal, 500)}")
             proposed_goal_md = proposed_subgoal = ""   # never auto-apply a scope change
 
+        # Next-turn focus: the supervisor keeps the overall goal and hands the agent one scoped task per turn. Same
+        # guardrails as a steer: a focus that needs a user-reserved decision or changes the goal scope escalates.
+        new_task, new_check = result.get("focus", "").strip(), result.get("focus_check", "").strip()
+        adjust = result.get("goal_adjust", "none")
+        if new_task and decision != "escalate":
+            why = _reserved_hit(new_task) or ("changing milestone or goal scope" if _scope_change(new_task) else None)
+            if why:
+                override, decision = f"guardrail: focus touches {why}", "escalate"
+                message = (f"The supervisor wanted the next turn's task to be:\n> {new_task}\n\n"
+                           f"but this touches a decision reserved for you ({why}). Reason: {reason}")
+        if decision == "escalate":
+            new_task = ""
+
         if time.monotonic() - t0 > ACT_DEADLINE:
             _log(base | {"decision": "continue", "reason": "acted too late (fail-open)", "proposed": decision})
             return
@@ -694,6 +925,7 @@ def _make_hook(ctx):
         _log(base | {"decision": decision, "reason": reason, "message": message, "override": override,
                      "parse_failed": result.get("_parse_failed", False), "exit": result.get("_exit"),
                      "memory_changed": mem_changed, "turns_without_memory": _state["turns_without_memory"],
+                     "goal_adjust": adjust, "focus": _clip(new_task, 300) or None,
                      "secs": round(time.monotonic() - t0, 1)})
         with _lock:
             _state["recent"].append(f"turn {state.turns_used}: {decision} — {_clip(reason, 200)}")
@@ -708,6 +940,13 @@ def _make_hook(ctx):
 
         plan_notes = []
         if decision in ("continue", "steer"):
+            if new_task and (focus is None or new_task.lower() != focus["task"].lower()):
+                _save_focus({"goal_key": goal_key, "task": new_task, "check": new_check, "adjust": adjust,
+                             "turns": 0, "set_at": time.strftime("%Y-%m-%d %H:%M")})
+                _say(f"🎯 Supervisor focus for next turn ({adjust} plan change): {_clip(new_task, 300)}")
+            elif focus is not None:
+                _save_focus({**focus, "turns": focus.get("turns", 0) + 1,
+                             **({"check": new_check} if new_check else {})})
             if proposed_goal_md and _document_subphase(proposed_goal_md):
                 plan_notes.append("documented a sub-phase in goal.md")
             if proposed_subgoal and _add_worker_subgoal(mgr, proposed_subgoal):
@@ -748,6 +987,7 @@ def _make_command():
         return (f"Goal supervisor: {status} (profile '{SUPERVISOR_PROFILE}', timeout {SUPERVISOR_TIMEOUT}s)\n"
                 f"Steers: {_state['consecutive_steers']} consecutive, {_state['total_steers']} this goal\n"
                 f"Working turns without a MEMORY.md update: {_state['turns_without_memory']}\n"
+                f"Turn focus: {_clip(_state['focus']['task'], 300) + ' (turns: ' + str(_state['focus'].get('turns', 0)) + ')' if _state.get('focus') else '(none)'}\n"
                 f"{recent}\nLog: {LOG_FILE}\nEscalations: {ESCALATIONS_FILE}\nUsage: /supervisor [on|off|status]")
     return handle
 
