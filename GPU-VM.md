@@ -285,6 +285,41 @@ no pinned upstream revision: its hash is in `/models/gguf/SHA256SUMS`
 (`sha256sum -c` there). Llama 3.1 8B Q8_0 is also downloaded but not wired into a
 preset today.
 
+**`llm-autoswitch` switches mode on demand**, so a client that changes
+model (`hermes -m`, Hermes' `/model`, `llm -m`) gets the card it needs
+without `sudo llm-mode` first. It polls the router's `/models` once a second
+and, for the preset being loaded or held, does what `llm-mode` would:
+`qwen3.8-27b-agent` stops `fast`, `heretic-3.8-agent` stops `fast` and
+`whisper-server`, and any other preset starts `fast` again (whisper with it).
+A solo preset loaded beside `fast` holds its weights but fails with
+`UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` at its first request, about 20 s after
+the load starts; stopping `fast` takes a second or two, well inside that. It
+reads only `/models`, because a request naming a preset loads it (⚠️ above),
+and with the router stopped (image and music modes) it changes nothing. A new
+solo preset needs its own branch in `scripts/llm/llm-autoswitch`, or the
+script starts `fast` beside it.
+
+Install (on the guest, from a copy of `scripts/llm/`):
+
+```bash
+sudo install -m 755 llm-autoswitch /usr/local/sbin/
+```
+```bash
+sudo install -m 644 llm-autoswitch.service /etc/systemd/system/
+```
+```bash
+sudo systemctl daemon-reload
+```
+```bash
+sudo systemctl enable --now llm-autoswitch.service
+```
+
+| Check | Healthy |
+|---|---|
+| `systemctl is-active llm-autoswitch` | `active` |
+| In normal mode, `hermes -m qwen3.8-27b-agent chat -q "Reply with just OK"`, then `journalctl -u llm-autoswitch -n 5` | `OK`; `qwen3.8-27b-agent requested: stopping llama-fast (agent-3.8 mode)` |
+| Then `llm -m qwen3.8-27b "Reply with just OK"` and `sudo llm-mode status` | `OK`; `mode: normal` |
+
 **Access control:** every model role, every port answers `401` without an API
 key, except `/health`, which answers `200` to anyone on the LAN. Three keys exist in `/etc/llama/api-keys` (owner, cluster, agents), each a
 64-character line generated with `openssl rand -hex 32`.
@@ -322,7 +357,7 @@ ports directly.
   Claude Code is not used against these models: its per-turn prompt is too
   heavy for a 27B model on this card ([`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#claude-code-wrapper-retired-2026-10-14)).
 - **Agent: Hermes Agent** (v2026.9.24, `~/.local/bin/hermes`), against
-  `qwen3.8-27b-agent` by default (`sudo llm-mode agent-3.8` first), or `heretic-3.8`
+  `qwen3.8-27b-agent` by default (`llm-autoswitch` makes room for it), or `heretic-3.8`
   beside `fast` with `hermes -m heretic-3.8` (no mode switch, 65,536 context),
   or `hermes -m heretic-3.8-agent` after `sudo llm-mode heretic-3.8` (196,608).
   It edits with its own `patch`

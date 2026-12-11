@@ -144,7 +144,10 @@ Load it with a real request, then read the VRAM figure from step 2 again.
 
 In `scripts/llm/llm-mode`, add an `unload` line for it to `normal`, and a mode
 that stops `fast` (and whisper if needed) and loads it; `heretic-3.8` is the one to
-copy. Install to `/usr/local/sbin/`.
+copy. In `scripts/llm/llm-autoswitch`, add a branch that stops the same
+services when the router loads it; without one, the script starts `fast`
+beside it and its first request runs out of device memory. Install both to
+`/usr/local/sbin/` and `sudo systemctl restart llm-autoswitch`.
 
 ## 5. Hermes
 
