@@ -524,6 +524,41 @@ tofu plan -refresh=false     # expect: No changes.
 config afterwards — the "config-follows-reality" shape this repo uses for
 anything ForceNew — finish with `tofu apply -refresh-only`, not `tofu plan`.
 
+### A failed apply can record the change it didn't make
+
+> ⚠️ **bpg/proxmox writes the planned value into state when the API refuses
+> the update.** A VM 105 apply that ends in `403 Permission check failed
+> (/vms/105, VM.Config.Disk|…|VM.Config.Cloudinit)` leaves the host as it was,
+> but `terraform.tfstate` holds the new value. The next
+> `tofu plan -refresh=false` then reports `No changes` and never applies it.
+
+A 403 listing every `VM.Config.*` privilege on `/vms/105` is what the
+read-only `!import` token gets. Check which token the shell holds; this
+prints the ID and never the secret:
+
+```bash
+echo "${PROXMOX_VE_API_TOKEN%%=*}"     # expect tofu@pve!llm
+```
+
+Then put the state back before planning again. If the failed apply was the
+only write, `terraform.tfstate.backup` is the state from just before it:
+
+```bash
+jq -S 'del(.serial)' terraform.tfstate.backup > /tmp/before.json
+jq -S 'del(.serial)' terraform.tfstate > /tmp/after.json
+diff /tmp/before.json /tmp/after.json
+```
+```bash
+cp -p terraform.tfstate.backup terraform.tfstate
+```
+
+Copy it back only if the `diff` shows nothing but the attribute that failed.
+If it shows more, refresh VM 105 from the API instead, with the `!llm` token:
+
+```bash
+tofu apply -refresh-only -target=proxmox_virtual_environment_vm.llm
+```
+
 ### A disk added on the host needs a re-import, not a refresh
 
 > ⚠️ **`tofu apply -refresh-only` does not add a disk that was attached

@@ -2539,6 +2539,73 @@ per preset, the rest reused the cached prompt) and then 8 with
 147,456), all coherent at ~486–501 tok/s. Not reproduced; recorded as a ⚠️
 and in the backlog.
 
+## Prompt cache and 128 GiB RAM (2026-12-11)
+
+**Why.** The router ran with llama.cpp's default `--cache-ram 8192`. With one
+slot, a goal-supervisor review or a second session evicted the worker's saved
+state, and the worker read its history from scratch: at 11:14:38Z one miss
+re-read 202,183 tokens in 499 s. One long agent session's state is 4–7 GB, so
+the cache went to 48 GiB (`cache-ram = 49152` in `models.ini` `[*]`) and the
+guest from 64 to 128 GiB to hold it beside the Qwen 4 engram's page cache.
+
+**Host headroom, read before the change** (`free -g`, `/etc/pve/*/*.conf`,
+`arcstats`): 369 GiB committed of 503, ARC `c_max` 12.5 GiB. After it, 433 +
+12.5 + 8 for the host = 453.5 GiB, under 503.
+
+**Where the key goes.** `llama-server --help` on build 2223 lists
+`--cache-ram` (default 8192). The router's preset children already carried
+`[*]` keys as arguments (`--parallel 1`, `--top-k 20`), so `models.ini` was the
+place; after the reboot the `qwen3.8-27b-agent` child ran with
+`--cache-ram 49152`.
+
+**The apply.** `tofu plan -refresh=false` showed only
+`memory.dedicated: 65536 -> 131072`. The first apply ran under the wrong
+token and failed with `403 Permission check failed (/vms/105, VM.Config.Disk|…)`,
+the error the read-only `!import` token gets. VM 105 kept `memory: 65536`,
+but the provider had written 131072 into state, so a second plan would have
+said `No changes`. `terraform.tfstate.backup` differed from it in that one
+value only and was copied back (`tofu/README.md` → *A failed apply can record
+the change it didn't make*). The second apply, with `!llm`, rebooted the guest
+at 21:23Z; it came back with `Mem: total 125`, no swap, and `llama-fast`,
+`llama-router`, `whisper-server` and `llm-autoswitch` active.
+
+**Restore test, `qwen3.8-27b-agent`.** A Hermes session read `GPU-VM.md`,
+`GITOPS.md` and `README.md` (the plugin cut the large ones to 200-line
+windows), then a second session sent `Reply with just OK`, then the first
+resumed:
+
+| Request | `prompt eval` | `n_tokens` after | Prefill time |
+|---|---:|---:|---:|
+| A, last seeding turn | 26,673 | 40,115 | 38.7 s |
+| B, `Reply with just OK` | 458 | 13,288 | 0.9 s |
+| A, resumed (`f_sim_best = 0.328` against the slot) | 28 | 40,146 | 0.5 s |
+
+Seeding prefill ran 783 → 572 tok/s as the context grew from 13k to 67k.
+Between turns Hermes shrank A's history from 67,909 to 40,115 tokens, which
+is why its last turn re-read 26k; that is Hermes rewriting its context, not a
+cache miss.
+
+**The same test on `qwen4-35b-agent`** (the first request after the reboot,
+so the engram was read from disk into the page cache):
+
+| Request | `prompt eval` | `n_tokens` after | Prefill |
+|---|---:|---:|---:|
+| A, first turn (engram cold) | 13,244 | 13,343 | 271 tok/s |
+| A, file-reading turns | 5–14k each | up to 62,222 | 330–400 tok/s |
+| A, after Hermes shrank its history | 41,232 | 54,572 | 438 tok/s |
+| B, `Reply with just OK` | 13,186 | 13,187 | 565 tok/s, 23 s |
+| A, resumed (`f_sim_best = 0.199` against the slot) | 26 | 54,934 | 0.45 s |
+
+Two things differ from the 27B. B read its whole 13k prompt although A's
+state shared most of it as a prefix (`f_sim_best = 0.828`), where the 27B's B
+read 458 tokens; the cause wasn't looked into. And prefill on turns added to a
+growing context ran 330–440 tok/s, below the ~490 tok/s of a single 68k
+prompt, which is the sparse-attention mask path reading every cached token
+(GPU-VM.md → `qwen4-35b`). The guest's `free -m` *available*, sampled every
+5 s through the run, never fell below 118,722 MiB. Two sessions of this size
+are far below 48 GiB of saved state, so the run didn't test a full cache. After the test the `uncensored-4-agent` child also showed
+`--cache-ram 49152`.
+
 ## Checklist
 
 - [x] A1 preflight read and recorded (2026-09-16) — except the GPU's own IOMMU group, still to read before A4

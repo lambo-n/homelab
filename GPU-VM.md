@@ -13,7 +13,7 @@ state: what's running, how it's configured, and how to reach it.
 
 | | |
 |---|---|
-| Guest | `q35` + OVMF, `cpu host`, 8 vCPU (unpinned — the host has one NUMA node), 64 GiB RAM (`balloon 0` — a passthrough device pins all guest memory) |
+| Guest | `q35` + OVMF, `cpu host`, 8 vCPU (unpinned — the host has one NUMA node), 128 GiB RAM (`balloon 0` — a passthrough device pins all guest memory) |
 | Disks | 32 GiB root on `local-lvm`; 1400 GiB models disk on `llm-pool` (single ZFS disk on `sde`, no redundancy — see [`HARDWARE.md`](HARDWARE.md)) |
 | GPU | Intel Arc Pro B70, 32 GiB VRAM, passed through whole via the `arc-b70` PCI mapping (`hostpci0: mapping=arc-b70,pcie=1`). Host driver `vfio-pci`; no k3s node or other guest sees it |
 | Kernel requirement | `pci=noats` on the **host** kernel command line — passthrough with ATS enabled hard-locks the host. Never remove it while this card is passed through |
@@ -166,7 +166,7 @@ old one and switching or rolling back is one `ln -sfn`
 | Service | Port | Serves | Notes |
 |---|---|---|---|
 | `llama-fast.service` | 8081 | **Qwen3.5-4B**, `-c 8192`, always loaded | thinking disabled, `-n 2048` cap |
-| `llama-router.service` | 8080 | preset models below, `--models-max 1` | loads on first request, evicts the previous preset (LRU) |
+| `llama-router.service` | 8080 | preset models below, `--models-max 1` | loads on first request, evicts the previous preset (LRU); 48 GiB prompt cache in host RAM (`cache-ram`, `models.ini` `[*]`, *Prompt cache* below) |
 | `sd-server.service` + `sd-proxy.service` | 8082 | **FLUX.2-dev**, image mode only | not enabled; `sudo llm-mode image` stops every other model on the card first |
 
 **Router presets**, in `/etc/llama/models.ini`. Adding, renaming or resizing
@@ -436,6 +436,54 @@ Ports 9100
 (node-exporter) and 10200/10300 (Wyoming Piper and Whisper, for Home Assistant)
 are open to the three k3s node IPs only, so the dev VM cannot reach the Wyoming
 ports directly.
+
+### Prompt cache
+
+**The router keeps 48 GiB of the guest's RAM for saved prompt states**
+(`cache-ram = 49152` in [`scripts/llm/models.ini`](scripts/llm/models.ini)
+`[*]`; llama.cpp's default is 8 GiB). Every preset has a single slot
+(`parallel = 1`). When a request with a different prompt takes it, llama.cpp
+saves the slot's state to this cache. When the first conversation's next
+request arrives, it restores the matching prefix instead of reading it
+again. A restore takes 1–5 s. Reading a 200k-token history from scratch, at
+400–650 tok/s, takes five to eight minutes.
+
+The key sits in `models.ini` rather than in `llama-router.service`'s
+`ExecStart`, because each preset runs as a child process of the router and
+takes its flags from the preset file. `[*]` keys reach every child.
+
+**Why 48 GiB:** one long agent session's state is 4–7 GB (`uncensored-4-agent`
+at 200–330k tokens, `qwen3.8-27b-agent` near its 163,840 window). 48 GiB holds
+two such sessions plus the goal supervisor's. The rest of the guest's 128 GiB
+is for the Qwen 4 engram in the page cache (11.5–14.1 GB) and the OS. All of
+it is pinned, because of the passthrough GPU (`tofu/proxmox/proxmox-llm-vm.tf`).
+
+**The goal supervisor is the main user.** Each review by Hermes'
+goal-supervisor plugin is a fresh 6–10k-token prompt that takes the slot and
+displaces the worker. With the worker's state in the cache, the worker's next
+turn resumes in seconds, not minutes.
+
+> ⚠️ **The cache belongs to the loaded preset's process.** A request that
+> names another preset (`--models-max 1`), a restart of `llama-router` or a
+> reboot empties it, and the next request re-reads its whole history.
+
+> ⚠️ **At the default log level the router logs no line for a save or a
+> restore.** Read it from the numbers: `selected slot by LCP similarity,
+> f_sim_best = 0.33` says only a third of the prompt matched what the slot
+> held, so a `prompt eval` of a few dozen tokens after it means the rest came
+> from the cache. A low `prompt eval` count with `f_sim_best` near 1.0 is
+> ordinary in-slot reuse and proves nothing about the cache.
+
+| Check | Healthy |
+|---|---|
+| `free -g` on the guest | `Mem: total` ≈ 125, swap 0 |
+| With a preset loaded, `ps -eo args \| grep "[l]lama-server.*--alias"` | the arguments include `--cache-ram 49152` |
+| **Restore test:** read files in one Hermes session until it is past 30k tokens; run `hermes chat -q "Reply with just OK"` from another shell; send the first session one more short message (`hermes chat --resume <id> -q …`). Watch `journalctl -u llama-router -f \| grep -E "prompt eval time\|stop processing\|LCP similarity"` | the resumed request's `prompt eval time = … / N tokens` shows N in the tens to low thousands, while `stop processing: n_tokens` is the full 30k+. A 40,146-token session on `qwen3.8-27b-agent` resumed reading 28 tokens in 0.5 s, and a 54,934-token one on `qwen4-35b-agent` reading 26 in 0.45 s. A re-read shows N ≈ the whole context |
+| `free -g` on the guest during a long Qwen 4 session (`sudo llm-mode agent-4`) | *available* stays above 15 GiB, with the engram in the page cache and the prompt cache filling |
+| `journalctl -u llama-router --since -1d \| grep -c "making room for prompt cache entry"` | a handful a day, evicting small entries. Many a day mean the cache is too small for the sessions in use |
+
+History and the restore-test numbers:
+[`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#prompt-cache-and-128-gib-ram-2026-12-11).
 
 ### Consumers
 

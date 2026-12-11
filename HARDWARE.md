@@ -55,11 +55,12 @@ This file is the one place that records the metal.
 | Proxmox VE | `pve-manager/9.1.1`, kernel `6.17.2-1-pve` | `pveversion`, 2026-09-16 |
 | Kernel cmdline | `quiet intel_iommu=on iommu=pt pci=realloc,bridge_realloc pci=noiov`, plain GRUB (`/etc/default/grub`, no `grub.d` override). The `pci=` options are presumably left from the 2026-09-15 ReBAR attempts, which the docs had only as "GRUB kernel parameters tried"; **`bridge_realloc` and `noiov` are confirmed no-ops**: `PCI: Unknown option` for both in the 2026-09-16 02:12 boot log. `pci=noats` was added and accepted 2026-09-16 ([`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md) C2a). | `/proc/cmdline`, 2026-09-16 |
 | Platform | Ice Lake generation — `fe:00.x Intel Ice Lake Ubox Registers`, Dell subsystem IDs `1028:*` on every controller | `lspci -nnk`, 2026-09-09 |
-| RAM | **503 GiB total**, 124 GiB used, 378 GiB free | `free -g`, 2026-12-04 |
+| RAM | **503 GiB total**, 186 GiB used, 316 GiB free (VM 105 pins its 128) | `free -g`, 2026-12-11 |
 | Swap | 8 GiB, on `pve-swap` (LVM, on the boot device) | `lsblk`, 2026-09-09 |
 
-RAM committed to guests today is 1 + 32 + 8 + 128 + 128 + 64 + 8 = **369 GiB
-of 503**, leaving ~134 GiB unallocated. The 64 is VM 105's, and it is *pinned*
+RAM committed to guests is 1 + 32 + 8 + 128 + 128 + 128 + 8 = **433 GiB
+of 503**, leaving ~70 GiB unallocated, out of which come the host's ZFS ARC
+(`c_max` 12.5 GiB) and the host itself. The 128 is VM 105's, and it is *pinned*
 rather than ballooned, because a passthrough device holds all of a guest's
 memory. Compute is not the scarce resource here and never has been; **disk is**,
 and this file is why.

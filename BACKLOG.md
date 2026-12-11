@@ -46,6 +46,18 @@ fuller context lives. Nothing here is blocking day-to-day operation.
       build goes through [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md)
       → 1b before it goes live, and after one that changes the SYCL attention
       path, re-measure MTP: it doesn't pay on Qwen 4 today.
+- [ ] **Keep Hermes' goal judge on the session's preset.** After a
+      goal-supervisor `continue` on an `uncensored-4-agent` run, a
+      ~1,000-token request asked for `qwen3.8-27b-agent` (`config.yaml` →
+      `model.default`). That unloads the worker's model and its prompt cache
+      with it, and the worker re-reads its history: 290 s and 505 s on
+      2026-12-11 (13:26Z, 14:15Z). Probably Hermes' `goal_judge` falling back
+      to `model.default` instead of the `-m` preset. Confirm with a `/goal`
+      run on a non-default preset while watching
+      `journalctl -u llama-router | grep "loading model"`, then fix it in
+      Hermes' config or the plugin. Context: [`GPU-VM.md`](GPU-VM.md) →
+      *Prompt cache*, *goal-supervisor on the default profile*.
+
 - [ ] **Rotate router API key 1** (line 1 of `/etc/llama/api-keys` on VM
       105) and update the clients that use it. It was printed into a session
       transcript. See [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#b70-fan-and-coil-whine-sweep-2026-11-21).

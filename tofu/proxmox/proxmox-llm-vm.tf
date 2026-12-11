@@ -124,9 +124,11 @@ resource "proxmox_virtual_environment_vm" "llm" {
   memory {
     # A guest with a passthrough device pins ALL of its RAM -- ballooning cannot
     # work, so `floating = 0` is a statement of fact, not a tuning choice.
-    # 64 GiB is 2x VRAM, enough to page a large model through. The host had
-    # ~206 GiB uncommitted on 2026-09-09 (HARDWARE.md).
-    dedicated = 65536
+    # 128 GiB holds llama.cpp's 48 GiB prompt cache (`cache-ram`,
+    # scripts/llm/models.ini), the Qwen 4 engram in the page cache
+    # (11.5-14.1 GB) and the OS, all of it pinned because of the GPU.
+    # Host headroom: HARDWARE.md.
+    dedicated = 131072
     floating  = 0
   }
 
