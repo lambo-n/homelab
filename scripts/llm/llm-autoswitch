@@ -5,6 +5,7 @@
 # would for whichever preset the router is loading or has loaded:
 #   qwen3.8-27b-agent        llm-mode agent-3.8: stop fast (whisper stays)
 #   heretic-3.8-agent        llm-mode heretic-3.8: stop fast and whisper
+#   qwen4-35b-agent          llm-mode agent-4: stop fast and whisper
 #   any other preset         llm-mode normal: start fast (whisper with it)
 # A new solo preset needs its own branch below, or it gets fast started
 # beside it (runbooks/ADD-LOCAL-MODEL.md, step 4).
@@ -29,9 +30,10 @@ while sleep 1; do
     | jq -r '.data[] | select(.status.value=="loading" or .status.value=="loaded") | .id') \
     || continue
   [ -n "$busy" ] || continue
-  if grep -qx heretic-3.8-agent <<<"$busy"; then
+  # The presets llm-mode's load_alone runs: nothing else on the card.
+  if p=$(grep -xm1 -E 'heretic-3\.8-agent|qwen4-35b-agent' <<<"$busy"); then
     if active llama-fast || active whisper-server; then
-      echo "heretic-3.8-agent requested: stopping llama-fast and whisper-server (heretic-3.8 mode)"
+      echo "$p requested: stopping llama-fast and whisper-server (loaded alone)"
       systemctl stop llama-fast whisper-server
     fi
   elif grep -qx qwen3.8-27b-agent <<<"$busy"; then
