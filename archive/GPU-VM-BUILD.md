@@ -2420,6 +2420,32 @@ During the runs, a process listing on VM 105 printed one router API key from
 `llm-mode` were changed to pass the key through `-H @<(hdr)`, as
 `llama-metrics` already did, and the key was flagged for rotation.
 
+## Vision projector on the 27B presets (2026-12-08)
+
+Added so that Hermes can look at Waydroid screenshots of a Roblox session. The
+projector `Qwen3.8-27B-TurboFCFusion-735-882-NEO-CODER-MAX-mmproj-F16.gguf`
+(927,606,976 bytes) was downloaded from the same Hugging Face repository as
+`heretic`'s GGUF, and its SHA-256 was checked against the hash Hugging Face
+publishes. The first plan was to put it on the GPU in every preset that loads
+`heretic`'s GGUF. Measured with a shapes test image, the 960-px one at
+513 prompt tokens:
+
+| Setup | Result |
+|---|---|
+| `heretic-agent`, projector on GPU, 196,608 | load fails, `UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` |
+| `heretic-agent`, projector on GPU, 163,840 | loads; 33.17 GB; 1920×1080 image (2,073 tokens) answered correctly; MTP acceptance 0.92–1.0 |
+| `heretic` beside `fast` + whisper, projector on GPU | answered, but 34.17 GB of 34.2; fails the 0.7 GB rule |
+| `heretic` beside `fast` + whisper, projector on CPU | 32.85 GB; 1920×1080 image 249 s of prompt time; 960-px image ~17 s |
+| `qwen27-agent` (UD-Q6_K_XL), projector on CPU, 163,840 | correct answer, ~17 s; the projector works with the base weights |
+| All four 27B presets, projector on CPU, final config | correct answers, 16–18 s; `heretic-agent` at 196,608 and 33.53 GB; `qwen27-agent` 33.25 GB |
+
+The GPU projector cost ~1.3 GB, which bought ~1 s per image instead of ~17 s
+but meant giving up 32k of `heretic-agent`'s context and vision beside `fast`
+altogether. Screenshots are scaled to 960 px wide anyway, so the CPU won. The
+same runs showed that `llm_gpu_vram_used_bytes` counts memory only once it is
+touched: `fast` and whisper read 1.55 GB just after starting, and 5.54 GB once
+they had served requests.
+
 ## Checklist
 
 - [x] A1 preflight read and recorded (2026-09-16) — except the GPU's own IOMMU group, still to read before A4

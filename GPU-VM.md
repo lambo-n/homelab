@@ -259,6 +259,40 @@ versions to `~/humanized/` and lists what each lost or changed. Proofread them:
 it keeps numbers well, but rewords direct quotes and its English can be rough.
 No other model should touch the result, because AI detectors then flag it.
 
+**The four Qwen3.8-27B presets read images**, with the image encoder on the
+CPU (`mmproj`, `mmproj-offload = false` in each). Send an OpenAI-style
+`image_url` content part. A screenshot scaled to 960 px wide is about 510
+image tokens and takes ~17 s to encode; a 1920×1080 one is about 2,070
+tokens and takes roughly four minutes. Scale screenshots down before sending
+them:
+
+```bash
+adb exec-out screencap -p | magick - -resize 960x /tmp/frame.png
+```
+
+The projector is
+`Qwen3.8-27B-TurboFCFusion-735-882-NEO-CODER-MAX-mmproj-F16.gguf` (0.93 GB,
+from the HERETIC fine-tune's repository). It is the base model's vision
+tower, so it serves `qwen3.8-27b` and `qwen3.8-27b-agent` as well. It stays on
+the CPU because on the card it costs ~1.3 GB, and none of these presets has
+that to spare: `heretic-3.8` beside `fast` and whisper ran out of headroom,
+and `heretic-3.8-agent` would have to drop to 163,840. On the GPU an image
+takes ~1 s. The Qwen 4 presets have no projector, so they don't read images.
+
+| Check | Healthy |
+|---|---|
+| A 960-px image with a question, to any 27B preset | a correct answer; `prompt_tokens` ≈ 513 |
+| The same request to `chat`, `humanizer` or a `qwen4-35b` preset | `500`, `image input is not supported` |
+| `llm_gpu_vram_used_bytes` with a 27B preset loaded | the figure that preset's own check gives |
+
+> ⚠️ **`llm_gpu_vram_used_bytes` counts memory once it is touched.** Right
+> after `sudo llm-mode normal`, `fast` and whisper read ~1.5 GB; after they
+> have served requests, ~5.5 GB. A preset's KV cache likewise grows as
+> its context fills. Judge whether a preset fits from a load after real use,
+> not from a fresh start.
+
+History: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#vision-projector-on-the-27b-presets-2026-12-08).
+
 > ⚠️ **Any request naming another preset evicts it** (`--models-max 1`),
 > including `GET /slots?model=heretic-3.8`, which loads the preset it names.
 > Poll `/slots` only for the preset that is already loaded.
@@ -280,8 +314,8 @@ because the metric classifies by unit state and both run the router without
 `llama-fast.service` `Wants=whisper-proxy.service`, so however `fast` starts,
 `whisper-server` and its proxy start with it. All models live in `/models`
 (the `llm-pool` disk) and are checksum-verified against Hugging Face at
-download time, except `heretic-3.8`'s GGUF, which was copied in by hand from
-no pinned upstream revision: its hash is in `/models/gguf/SHA256SUMS`
+download time, except `heretic-3.8`'s GGUF and the vision projector, which come
+from no pinned upstream revision: their hashes are in `/models/gguf/SHA256SUMS`
 (`sha256sum -c` there). Llama 3.1 8B Q8_0 is also downloaded but not wired into a
 preset today.
 
