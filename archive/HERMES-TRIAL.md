@@ -111,3 +111,46 @@ The config moved to `key_env: LLAMA_API_KEY`, with `install.sh` copying
 builtin, so the key is never in argv). After that, `/model heretic-agent`
 switched cleanly and answered. The cost is a second plaintext copy of the key
 per machine, in a mode-600 file Hermes already uses for credentials.
+
+## goal-supervisor: tool-free reviews, per-turn focus, tool-timeout interrupts (2026-12-11)
+
+Three additions to the [goal-supervisor plugin](../scripts/llm/hermes/plugins/goal-supervisor/__init__.py).
+
+**Tool-timeout interrupt.** A session launched a game client as a
+foreground `terminal` call to test its behaviour. The call held the turn until
+Hermes' 420 s tool deadline, and while it held, the agent could not observe the
+client it had started. The plugin now classifies a call that reaches the
+deadline as a foreground long-running process or a possible hang, and
+interrupts the turn with the matching fix. It does not pause the goal.
+
+**Per-turn focus.** The supervisor hands the agent one task per turn under the
+unchanged `/goal`, because small local models are most reliable when a task is
+narrow. Sources the design drew on:
+
+| Source | Finding used |
+|---|---|
+| ADaPT (Prasad et al., NAACL 2024 Findings) | Decomposing only when the executor fails beat ReAct by up to 28.3% (ALFWorld), 27% (WebShop), 33% (TextCraft) |
+| Plan-and-Act (arXiv 2503.09572) | A static plan gets followed blindly; replanning after each step reached 57.58% on WebArena-Lite |
+| Beyond Entangled Planning (arXiv 2601.07577) | Sub-tasks planned on node-relevant context only |
+| Chroma, *Context rot* (2025) | Reliability falls as input grows, across 18 models |
+| Böckeler, martinfowler.com, local models for coding | Task scope is the biggest factor in whether small local models are viable |
+
+A stronger separate planner model (Aider's architect/editor split) was
+rejected. With `--models-max 1`, a second preset evicts the worker's model on
+every review.
+
+**Tool-free reviews.** Live reviews of one realistic turn record from a real project on
+`qwen3.8-27b-agent` (valid JSON = the plugin could act on the reply):
+
+| Supervisor run | Valid JSON |
+|---|---|
+| `hermes -p supervisor -t todo`, original plugin and `SOUL.md` | 3/4 |
+| Same, with the focus fields | 4/7 |
+| Same, plus a "call no tool, not even todo" line | 2/5 |
+| Same, with `tools.tool_search.enabled: "off"` in the profile | 0/4 (todo_list called at once) |
+| One tool-free request via `auxiliary.goal_judge` | 5/6 (one reply over 200 s) |
+
+Every failure under the agent run was the model looping on `todo_list` or
+`tool_call` until Hermes' loop guard stopped it, with no JSON printed. The
+"no tool" line and the Tool Search change were reverted. The tool-free request
+became the default, with the agent run kept as a fallback for fast errors.
