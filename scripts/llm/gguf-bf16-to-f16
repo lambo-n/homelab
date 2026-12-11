@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Rewrite BF16 tensors of a GGUF as F16, in place (same byte size).
+
+The SYCL backend claims GGML_OP_CONV_2D_DW for any kernel type but asserts
+F32/F16 at run time, so a GGUF that stores Qwen 4's tiny ple_conv1d kernel
+as BF16 aborts at its first request (AtomicChat's uncensored Qwen4-35B-A3B
+does; Unsloth's stores it as F16). Converting that one tensor is lossless in
+practice: its values are far inside F16's range. GPU-VM.md -> uncensored-4.
+
+Run it on a COPY of the split that holds the tensor, never the downloaded
+original, and record the copy's hash in /models/gguf/SHA256SUMS:
+
+    cp --reflink=auto ORIG-00001-of-00002.gguf PATCHED-00001-of-00002.gguf
+    PYTHONPATH=/models/src/llama.cpp-live/gguf-py \\
+      ~/gguf-venv/bin/python scripts/llm/gguf-bf16-to-f16 \\
+      PATCHED-00001-of-00002.gguf ple_conv1d
+
+Needs numpy (python3 -m venv ~/gguf-venv; ~/gguf-venv/bin/pip install numpy)
+and llama.cpp's gguf-py on PYTHONPATH. The second argument is a substring of
+the tensor names to convert.
+"""
+import sys
+
+import numpy as np
+from gguf import GGMLQuantizationType, GGUFReader
+
+F16_MAX = 65504.0
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    path, match = sys.argv[1], sys.argv[2]
+    reader = GGUFReader(path, "r+")
+    done = 0
+    for t in reader.tensors:
+        if match not in t.name or t.tensor_type != GGMLQuantizationType.BF16:
+            continue
+        raw = np.memmap(path, dtype=np.uint16, mode="r+",
+                        offset=t.data_offset, shape=(int(t.n_elements),))
+        f32 = (raw.astype(np.uint32) << 16).view(np.float32)
+        peak = float(np.abs(f32).max())
+        if peak > F16_MAX:
+            sys.exit(f"{t.name}: max |value| {peak} overflows F16, not converted")
+        f16 = f32.astype(np.float16)
+        lost = int(np.count_nonzero((f16 == 0) & (f32 != 0)))
+        raw[:] = f16.view(np.uint16)
+        raw.flush()
+        t.field.parts[4][0] = int(GGMLQuantizationType.F16)
+        print(f"{t.name}: BF16 -> F16, {t.n_elements} values, "
+              f"max |value| {peak:.4g}, {lost} flushed to zero")
+        done += 1
+    reader.data.flush()
+    del reader
+    if not done:
+        sys.exit(f"no BF16 tensor matching {match!r}")
+    for t in GGUFReader(path).tensors:
+        if match in t.name:
+            print(f"check: {t.name} is {t.tensor_type.name}")
+
+
+if __name__ == "__main__":
+    main()

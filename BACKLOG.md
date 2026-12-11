@@ -23,23 +23,29 @@ fuller context lives. Nothing here is blocking day-to-day operation.
       [`GPU-VM.md`](GPU-VM.md) → *Image generation*, and consider an upstream
       llama.cpp PR (the bug is still in `master`).
 
-- [ ] **Give `qwen3.8-27b-agent` a vision projector, for Hermes' `vision_analyze`.**
-      Hermes' `vision` toolset is on and sends images to the session's own
-      preset (`scripts/llm/hermes/config.yaml` → `auxiliary.vision`), but
-      no preset in `models.ini` sets `mmproj`, so llama-server rejects
-      image input. First confirm with
-      `/props?model=qwen3.8-27b-agent` (`"modalities":{"vision":true}` means done).
-      Otherwise download the Qwen3.8-27B mmproj matching the GGUF, hash it into
-      `/models/gguf/SHA256SUMS`, and add `mmproj = …` to the preset.
-      `qwen3.8-27b-agent` leaves ~1 GiB free, so the projector and its compute
-      buffer may need a smaller `ctx-size`, and `model.context_length` in
-      the Hermes config with it; follow
-      [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md). Test: an
-      Android screenshot resized to 960 px wide
-      (`adb exec-out screencap -p | magick - -resize 960x /tmp/frame.png`)
-      and `vision_analyze` on it reads the on-screen text back. Until then,
-      `uiautomator dump` and `tesseract` cover text, not the game scene.
+- [ ] **Check back on Intel (SYCL) support for Qwen 4.** The Qwen 4 presets
+      run on llama.cpp `1.1.1-dev` build 2223 with three SYCL gaps
+      ([`GPU-VM.md`](GPU-VM.md) → `qwen4-35b`, `uncensored-4`). Every month or
+      two, look at upstream `ggml/src/ggml-sycl/` for:
+      - **A kernel for sparse attention over K/V rows.** Without it the router
+        logs `Flash Attention over K/V rows not supported, set to disabled` and
+        reads every cached token, so long-context speed falls as the window
+        fills. Gone from the log on a new build means it landed.
+      - **A type check in `supports_op` for `CONV_2D_DW`.** With it, the
+        upstream `uncensored-4` GGUF (BF16 `ple_conv1d`) falls back to the CPU
+        instead of aborting, and the patched `…-F16conv-…` copy can go. Not
+        reported upstream yet.
+      - **`FLASH_ATTN_EXT` NaNs** in `test-backend-ops` (4 cases, head size
+        128, f16 KV, fully masked rows). Our presets use q8_0 KV, so they
+        shouldn't hit it, but one Qwen 4 long-prompt answer in 22 came back
+        as garbage with no error ([`GPU-VM.md`](GPU-VM.md) → ⚠️ under
+        `qwen4-35b`). If it recurs, save the request and the router log, and
+        re-run that request on its own to see whether it reproduces.
 
+      Also watch for **Qwen4-27B** (announced, no release date). Each new
+      build goes through [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md)
+      → 1b before it goes live, and after one that changes the SYCL attention
+      path, re-measure MTP: it doesn't pay on Qwen 4 today.
 - [ ] **Rotate router API key 1** (line 1 of `/etc/llama/api-keys` on VM
       105) and update the clients that use it. It was printed into a session
       transcript. See [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#b70-fan-and-coil-whine-sweep-2026-11-21).

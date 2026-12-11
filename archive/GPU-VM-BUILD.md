@@ -2446,6 +2446,99 @@ same runs showed that `llm_gpu_vram_used_bytes` counts memory only once it is
 touched: `fast` and whisper read 1.55 GB just after starting, and 5.54 GB once
 they had served requests.
 
+## Qwen 4 presets and llama.cpp build 2223 (2026-12-11)
+
+Qwen 4 shipped with one open-weights model, Qwen4-35B-A3B (architecture
+`qwen4exp`: Gated DeltaNet plus Qwen Sparse Attention, 256 experts, a 20B
+n-gram "engram", an MTP layer, 1M native context). The 27B is announced
+without a date. Before adding it, the Qwen3.8 presets were renamed with their
+version (`qwen27` → `qwen3.8-27b`, `heretic` → `heretic-3.8`, modes
+`agent-3.8`/`heretic-3.8`) so the two generations sit side by side.
+
+**Quant.** Unsloth's UD-Q4_K_XL, 36.2 GB in two splits, hash-checked against
+Hugging Face. Its engram (11.5 GB) is over 4 GiB, so `--lazy-mode auto` reads
+it from the mmap and it never reaches the card; the rest fits beside `fast`
+and whisper.
+
+**Build.** `v0.4.1` (`b29c606e`) doesn't know `qwen4exp`, so master
+`d3178706` (build 2223) was built beside it. The first build left out
+`-DGGML_SYCL_F16=ON`: the CMakeCache comparison used a pattern
+(`GGML_[A-Z_]+`) that skips option names with digits. Prompt processing on
+the 27B fell to ~251 tok/s at 4,096 tokens (Q6_K matmul at 14 TFLOPS against
+50), which looked like an upstream regression until the flag was found.
+Rebuilt with it, every preset was re-run on the new build:
+
+| Preset | `v0.4.1` | build 2223 (F16) |
+|---|---|---|
+| 27B `llama-bench` pp4096 / tg128 | 725 / 16.4 tok/s | 782 / 18.7 tok/s |
+| `qwen3.8-27b`, 55k prompt beside `fast` + whisper | 469 tok/s prefill | 689 tok/s, 16 tok/s gen, 31,798 MiB peak, whisper 0.2–2.1 s |
+| `qwen3.8-27b-agent`, 68k prompt | 439 tok/s prefill, 20.3 gen | 661 / 40.8 tok/s, 31,519 MiB peak |
+| `heretic-3.8-agent`, 68k prompt | — | 657 / 29.2 tok/s, 31,788 MiB peak |
+| `heretic-3.8`, short code prompt | — | 43.1 tok/s, 84% acceptance |
+| `chat` | 49.9 tok/s | 78.8 tok/s |
+| `humanizer` | — | 30.8 tok/s, 19,090 MiB |
+
+`fast` + whisper took 5,945 MiB after use, against 5,820. The new build
+touches its buffers at load, so `xpu-smi` reads higher right after a load for
+the same real allocation (qwen3.8-27b alone: 25,674 vs 25,702 MiB). Op tests
+on the card, free: everything Qwen 4 uses passed (`TOP_K_MASK`,
+`GATED_DELTA_NET`, `SSM_CONV`, `MUL_MAT`, `GET_ROWS`, `SET_ROWS`, …) except
+one bf16-weight NaN case in `MUL_MAT_ID` (1501/1502), bf16 rounding in
+`SIGMOID` (22/29, ~3e-7 against a 1e-7 tolerance), and 4 NaN cases in
+`FLASH_ATTN_EXT` (head size 128, f16 KV, fully masked rows; 4469/4473) that
+the q8_0 presets don't use.
+
+SYCL has no kernel for Qwen 4's sparse attention over K/V rows, so the fused
+op is disabled and the `TOP_K_MASK` mask path runs instead.
+`GGML_SYCL_SPARSE_FA=1` made no difference (generation 24.3 tok/s with it).
+
+**MTP.** The first sizing used the model's MTP head (`draft-mtp`, two drafts,
+q8_0 draft cache): 81,920 beside `fast`, 344,064 alone. A comparison on build
+2223, alone at 344,064, settled it against MTP:
+
+| | MTP | no MTP |
+|---|---|---|
+| Code, 800 tokens ×3 | 40.8 / 38.4 / 34.9 tok/s (77–86% acceptance) | 39.1 / 38.3 / 38.9 |
+| Prose ×2 | 24.7 / 25.8 (49–51%) | 43.3 / 37.5 |
+| 68k prompt, prefill / gen | 276 / 36.5 tok/s | 420 / 55.2 tok/s |
+| Idle VRAM | 31,287 MiB | 28,822 MiB |
+
+**Uncensored.** AtomicChat's Qwen4-35B-A3B-Uncensored (AD-Q4_K_M, revision
+`220263cd`, an abliteration at scale 1.8, Apache-2.0) was evaluated by a
+subagent. Its upstream part 1 aborts at warm-up on SYCL
+(`conv2d-dw.cpp:123: GGML_ASSERT`): `blk.1.ple_conv1d.weight` is BF16, and
+SYCL's `supports_op` claims `CONV_2D_DW` for any kernel type, so neither
+`-ot …=CPU` nor `--no-op-offload` routes around it. Converting that one
+tensor to F16 in a copy (max |value| 0.318, one value flushed to zero;
+`cmp`: 65,420 bytes differ, all inside it) loads and answers. Part 2 keeps
+its name as a symlink. Against the official model, both alone, non-thinking:
+`roman_to_int` executed against 13 cases (13/13 each), arithmetic, a logic
+puzzle (the official model named the wrong person first, then the right
+one), a fact, strict JSON, and a tool call all matched; neither refused four
+harmless borderline prompts, so the uncensoring itself wasn't observable.
+Its MTP head is the older one (62–71% acceptance against 73–86%), and without
+MTP it generated 39–54 tok/s on code. It went in as the opt-in
+`uncensored-4`/`uncensored-4-agent`, without MTP.
+
+**Sizing without MTP**, on build 2223, the 950 MiB-free rule at peak under a
+68,583-token prompt, `fast` + whisper at 6,013 MiB after use. Two idle probes
+per model (32,768 and 262,144) gave the slope; stress runs stepped by 16,384
+from the prediction:
+
+| Model | Fixed / per token | Beside `fast` + whisper | Alone |
+|---|---|---|---|
+| UD-Q4_K_XL | 23,426 MiB / 15.84 KiB | 131,072 ✓ 1,481 · **147,456 ✓ 1,206** · 163,840 ✗ 931 | **507,904 ✓ 1,000** · 524,288 ✗ 728 |
+| Uncensored AD-Q4_K_M (F16conv) | 22,452 MiB / 16.67 KiB | 180,224 ✓ 1,416 · **196,608 ✓ 1,142** · 212,992 ✗ 865 | **540,672 ✓ 1,214** · 557,056 ✗ 936 |
+
+(MiB free at peak.) One run, `uncensored-4` at 196,608 beside `fast` +
+whisper, answered the 68k prompt with `**////…` for all 200 tokens: prefill
+ran at a steady ~820 tok/s from the first 2k tokens (others ~490), and the log
+held nothing but the usual K/V-rows warning. Repeats: 4 full prefills (one
+per preset, the rest reused the cached prompt) and then 8 with
+`cache_prompt: false` (5 on that configuration, 3 on `qwen4-35b` at
+147,456), all coherent at ~486–501 tok/s. Not reproduced; recorded as a ⚠️
+and in the backlog.
+
 ## Checklist
 
 - [x] A1 preflight read and recorded (2026-09-16) — except the GPU's own IOMMU group, still to read before A4

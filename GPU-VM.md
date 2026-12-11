@@ -49,7 +49,7 @@ Checking it (on the guest):
 | Command | Healthy |
 |---|---|
 | `sudo dmesg \| grep -i guc` | `Using GuC firmware from xe/bmg_guc_70.bin version 70.72.1` on GT0 and GT1; no `is recommended` line |
-| a chat completion to `:8080/v1` | a correct answer at normal speed (`chat`: ~55 tok/s generation) |
+| a chat completion to `:8080/v1` | a correct answer at normal speed (`chat`: ~79 tok/s generation) |
 
 History: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md) → *GuC firmware override*.
 
@@ -155,9 +155,13 @@ Checking it:
 ## The inference stack
 
 `llama.cpp` (`1.1.1-dev`, build 2223, commit `d3178706`, built with Intel
-SYCL/oneAPI — roughly 2× faster than Vulkan on this card) running as two systemd services on the guest, both system
-user `llama`, plus an image-generation server that has the card to itself
-(*Image generation* below):
+SYCL/oneAPI — roughly 2× faster than Vulkan on this card) running as two
+systemd services on the guest, both system user `llama`, plus an
+image-generation server that has the card to itself (*Image generation*
+below). The services run `/models/src/llama.cpp-live`, a symlink to the
+build's own directory (`llama.cpp-b2223`), so a new build sits beside the
+old one and switching or rolling back is one `ln -sfn`
+([`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md) → 1b):
 
 | Service | Port | Serves | Notes |
 |---|---|---|---|
@@ -168,26 +172,29 @@ user `llama`, plus an image-generation server that has the card to itself
 **Router presets**, in `/etc/llama/models.ini`. Adding, renaming or resizing
 one means every step in [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md).
 A Qwen preset carries the Qwen version in its name (`qwen3.8-27b`,
-`heretic-3.8`, `qwen4-35b`, and the `agent-3.8`/`heretic-3.8`/`agent-4`
-modes), so each generation's presets sit beside the last instead of
-replacing them:
+`heretic-3.8`, `qwen4-35b`, `uncensored-4`, and the
+`agent-3.8`/`heretic-3.8`/`agent-4`/`uncensored-4` modes), so each
+generation's presets sit beside the last instead of replacing them:
 
 | Preset | Model | Context (beside `fast`) |
 |---|---|---:|
 | `qwen3.8-27b` | Qwen3.8-27B UD-Q6_K_XL | 65,536 (sized to leave room for `whisper-server` — see [`VOICE.md`](VOICE.md)) |
 | `heretic-3.8` | Qwen3.8-27B "Brainwaves HERETIC" NEO-CODER Q6_K (community fine-tune, uncensored), MTP speculative decoding | 65,536 |
-| `qwen4-35b` | Qwen4-35B-A3B UD-Q4_K_XL, engram in host RAM, MTP speculative decoding | 81,920 |
+| `qwen4-35b` | Qwen4-35B-A3B UD-Q4_K_XL, engram in host RAM, no MTP | 147,456 |
+| `uncensored-4` | Qwen4-35B-A3B "Uncensored" AD-Q4_K_M (AtomicChat's abliteration, opt-in), engram in host RAM, no MTP | 196,608 |
 | `chat` | Qwen3.6-35B-A3B UD-Q4_K_XL | 262,144 (full) |
 | `humanizer` | [jialinyyzz/humanizer](https://huggingface.co/jialinyyzz/humanizer) 12B Q8_0, rewrites a draft | 8,192 (its limit) |
 | `qwen3.8-27b-agent` | Qwen3.8-27B UD-Q6_K_XL, alone, MTP speculative decoding | 163,840 (`sudo llm-mode agent-3.8` first — stops `llama-fast`) |
 | `heretic-3.8-agent` | the `heretic-3.8` GGUF, alone, MTP speculative decoding | 196,608 (`sudo llm-mode heretic-3.8` loads it) |
-| `qwen4-35b-agent` | the `qwen4-35b` GGUF, alone, MTP speculative decoding | 344,064 (`sudo llm-mode agent-4` loads it) |
+| `qwen4-35b-agent` | the `qwen4-35b` GGUF, alone, no MTP | 507,904 (`sudo llm-mode agent-4` loads it) |
+| `uncensored-4-agent` | the `uncensored-4` GGUF, alone, no MTP | 540,672 (`sudo llm-mode uncensored-4` loads it) |
 
 **`qwen3.8-27b-agent` decodes speculatively with the model's own MTP head**
 (`spec-type = draft-mtp`, two draft tokens, q8_0 draft KV cache): about
 **39 tok/s** generation against 18.5 without it. Code accepts 89–94% of
 drafted tokens; prose about 47%, so prose gains less. Prompt processing is
-unchanged (~477 tok/s on a 135k prompt, so a full window takes minutes).
+unchanged (~660 tok/s on a 68k prompt, so a full window takes minutes),
+and generation holds ~41 tok/s with that 68k prompt in context.
 
 > ⚠️ **The MTP layer's KV cache is why this preset is 163,840, not 195,072.**
 > At 195,072 the load fails with `UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` even
@@ -200,7 +207,7 @@ unchanged (~477 tok/s on a 135k prompt, so a full window takes minutes).
 | `llm_gpu_vram_used_bytes` in `/var/lib/prometheus/node-exporter/llama.prom` with the preset loaded | ≈ 33.2 GB |
 
 **`heretic-3.8` runs MTP beside `fast`.** Its Q6_K is 1.27 GB lighter than
-UD-Q6_K_XL, enough for the draft cache at 65,536: about **38 tok/s**, 93%
+UD-Q6_K_XL, enough for the draft cache at 65,536: about **43 tok/s**, 84%
 acceptance on code, and 29.1 GB on the card with `fast` and `whisper` running
 beside it. Its GGUF embeds an older Qwen template that raises on mid-conversation
 system messages, so the preset uses the patched base template (same tokenizer).
@@ -208,33 +215,36 @@ system messages, so the preset uses the patched base template (same tokenizer).
 **`heretic-3.8-agent` is the same model with the card to itself**, at
 196,608 context, 3× `heretic-3.8`'s. The KV plus MTP draft cache costs about
 46 KiB per token at q8_0, and the lighter weights buy ~27k tokens over
-`qwen3.8-27b-agent`. It holds 33.5 GB on the card (~0.7 GB free) and stays
-there through a 189k-token prompt: ~485 tok/s prefill (about 6.5 min),
-~35 tok/s generation on a short prompt, ~12 tok/s at a full window, 97%
-draft acceptance on code. 180,224 is the fallback if a llama.cpp upgrade
-grows the compute buffers.
+`qwen3.8-27b-agent`. Under a 68k-token prompt it peaks at 31,788 MiB
+(33.3 GB, ~0.9 GB free), prefills at ~657 tok/s and generates ~29 tok/s with
+that prompt in context. 180,224 is the fallback if a llama.cpp upgrade grows
+the compute buffers.
 
 | Check | Healthy |
 |---|---|
 | `sudo llm-mode heretic-3.8` | `heretic-3.8-agent loaded alone` |
 | `curl` `/slots?model=heretic-3.8-agent` | `n_ctx` 196608 |
-| `llm_gpu_vram_used_bytes` with it loaded | ≈ 33.5 GB |
+| `llm_gpu_vram_used_bytes` with it loaded, after a long prompt | ≈ 33.3 GB |
 
 **`qwen4-35b` is Qwen4-35B-A3B**, a mixture-of-experts model with ~3B of
-its 35B parameters active per token, a 20B-parameter n-gram embedding (the
-"engram") and its own MTP head. Unsloth's UD-Q4_K_XL comes in two splits: the
-weights and MTP head (24.7 GB, on the card) and the engram (11.5 GB,
-`per_layer_token_embd`). llama.cpp reads any tensor over 4 GiB lazily from the
+its 35B parameters active per token and a 20B-parameter n-gram embedding
+(the "engram"). Unsloth's UD-Q4_K_XL comes in two splits: the weights
+(24.7 GB, on the card) and the engram (11.5 GB, `per_layer_token_embd`).
+Part 1 also holds an MTP head, which the presets leave unused (the router
+logs `unused tensor blk.40.nextn…`): drafting with it was no faster on code,
+~40% slower on prose and with a long prompt in context, and its draft cache
+costs 2.5 GB of VRAM. llama.cpp reads any tensor over 4 GiB lazily from the
 memory-mapped file (`--lazy-mode auto`, the default), so the engram lives in
 the guest's page cache and never takes VRAM. Measured on this card: about
-23.3 GiB fixed plus 21.9 KiB per token of context.
+22.9 GiB fixed plus 15.8 KiB per token of context, so it fits far more
+context than the 27B.
 
-| Under a 68,596-token prompt | `qwen4-35b` (81,920, beside `fast` + whisper) | `qwen4-35b-agent` (344,064, alone) |
+| Under a 68,583-token prompt | `qwen4-35b` (147,456, beside `fast` + whisper) | `qwen4-35b-agent` (507,904, alone) |
 |---|---|---|
-| Prompt processing | ~345 tok/s, with whisper and `fast` answering | ~468 tok/s |
-| Generation, 68k in context | ~34 tok/s | ~33 tok/s |
-| Generation, short prompt (code) | ~33 tok/s, 77% draft acceptance | ~46 tok/s, 83% |
-| Peak VRAM | 31,512 MiB, 1.2 GB free | 31,410 MiB, 1.3 GB free |
+| Prompt processing | ~490 tok/s, whisper answering in ~0.55 s | ~490 tok/s |
+| Generation, 68k in context | ~35–55 tok/s | ~40–55 tok/s |
+| Generation, short prompt (code) | ~40–46 tok/s | ~45–51 tok/s |
+| Peak VRAM | 31,450 MiB, 1.2 GB free | 31,656 MiB, 1.0 GB free |
 
 > ⚠️ **SYCL has no kernel for Qwen 4's sparse attention over K/V rows.** At
 > load the router logs `Flash Attention over K/V rows not supported, set to
@@ -244,11 +254,60 @@ the guest's page cache and never takes VRAM. Measured on this card: about
 > Vulkan backends avoid; it is a missing kernel, not a misconfiguration.
 > `GGML_SYCL_SPARSE_FA=1` doesn't change it.
 
+> ⚠️ **One long-prompt answer in 22 came back as garbage**, a run of
+> repeated symbols (`**//////…`), with no error logged. It was `uncensored-4`
+> at 196,608 beside `fast` + whisper, and its prefill ran at ~820 tok/s
+> against the usual ~490. Thirteen more full 68k prefills, on that
+> configuration and the others, were all coherent, so the cause is unknown;
+> the likeliest is a numerical fault in the SYCL attention path, which has
+> known NaN cases in `test-backend-ops` (BACKLOG). If an answer is a run of
+> one symbol, send the request again.
+
 | Check | Healthy |
 |---|---|
-| `journalctl -u llama-router \| grep "draft acceptance"` after a code request | `0.7…–0.8…` |
 | `sudo llm-mode agent-4` | `qwen4-35b-agent loaded alone` |
-| `llm_gpu_vram_used_bytes` with `qwen4-35b-agent` loaded | ≈ 32.8 GB idle. The GGUF is 36.2 GB, so a load that fits at all has left the engram in host RAM |
+| `llm_gpu_vram_used_bytes` with `qwen4-35b-agent` loaded | ≈ 33.1 GB idle. The GGUF is 36.2 GB, so a load that fits at all has left the engram in host RAM |
+
+**`uncensored-4` is an opt-in, uncensored Qwen 4**: AtomicChat's
+[Qwen4-35B-A3B-Uncensored](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)
+AD-Q4_K_M at revision `220263cd`, an abliteration of the base model (the
+refusal direction projected out of the weights). Use `qwen4-35b` unless a
+refusal is in the way. It matched `qwen4-35b` on code (executed against
+tests), arithmetic, logic, facts, strict JSON output and tool calls in spot
+checks, but the publisher's own figures for the method show it drifting from
+the base model (about 5 MMLU points lost on a related build), which a handful
+of checks can't rule out.
+
+Its weights are ~1 GB lighter than Unsloth's, so it takes more context in
+both modes: 196,608 beside `fast` + whisper, 540,672 alone. Its engram is Q5_0
+(14.1 GB), held in host RAM the same way. Like `qwen4-35b` it runs without MTP;
+its MTP head is an older one that accepts even fewer drafts (~65% on code).
+
+| Under a 68,583-token prompt | `uncensored-4` (196,608, beside `fast` + whisper) | `uncensored-4-agent` (540,672, alone) |
+|---|---|---|
+| Prompt processing | ~495 tok/s, whisper answering in ~0.55 s | ~490 tok/s |
+| Generation, 68k in context | ~40–55 tok/s | ~40–55 tok/s |
+| Generation, short prompt (code) | ~40–53 tok/s | ~45–54 tok/s |
+| Peak VRAM | 31,514 MiB, 1.1 GB free | 31,442 MiB, 1.2 GB free |
+
+> ⚠️ **The upstream GGUF aborts on SYCL; the preset loads a patched copy.**
+> AtomicChat stores `blk.1.ple_conv1d.weight` as BF16. SYCL's `supports_op`
+> accepts `CONV_2D_DW` for any kernel type, then asserts F32/F16 in
+> `conv2d-dw.cpp:123` at the first request, and `-ot …=CPU` doesn't avoid
+> it. [`scripts/llm/gguf-bf16-to-f16`](scripts/llm/gguf-bf16-to-f16) converts
+> that one 64 KiB tensor in a copy of part 1
+> (`…-F16conv-00001-of-00002.gguf`, hash in `SHA256SUMS`); part 2 of the same
+> name is a symlink to the original, because llama.cpp finds a split by name.
+> A re-download, or a new revision, needs the script run again on the copy.
+
+| Check | Healthy |
+|---|---|
+| `sha256sum -c SHA256SUMS` in `/models/gguf` | `…Uncensored-AD-Q4_K_M-F16conv-00001-of-00002.gguf: OK` |
+| `sudo llm-mode uncensored-4` | `uncensored-4-agent loaded alone` |
+| A first request to either preset | an answer, not a `GGML_ASSERT` in `journalctl -u llama-router` |
+
+History, the build comparison and the MTP measurements:
+[`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#qwen-4-presets-and-llamacpp-build-2223-2026-12-11).
 
 **`humanizer` takes a draft and returns a rewrite**, nothing else: send the
 draft as the only user message, with no system prompt (`cat draft.txt | llm -m
@@ -282,7 +341,7 @@ takes ~1 s. The Qwen 4 presets have no projector, so they don't read images.
 | Check | Healthy |
 |---|---|
 | A 960-px image with a question, to any 27B preset | a correct answer; `prompt_tokens` ≈ 513 |
-| The same request to `chat`, `humanizer` or a `qwen4-35b` preset | `500`, `image input is not supported` |
+| The same request to `chat`, `humanizer` or a Qwen 4 preset | `500`, `image input is not supported` |
 | `llm_gpu_vram_used_bytes` with a 27B preset loaded | the figure that preset's own check gives |
 
 > ⚠️ **`llm_gpu_vram_used_bytes` counts memory once it is touched.** Right
@@ -299,23 +358,26 @@ History: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#vision-projector-on
 
 History and the benchmark table: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#mtp-speculative-decoding-on-qwen27-agent-2026-10-15).
 
-`llm-mode agent-3.8|heretic-3.8|agent-4|music-instrument|normal|image|status`
+`llm-mode agent-3.8|heretic-3.8|agent-4|uncensored-4|music-instrument|normal|image|status`
 (on the guest) switches between the always-on `fast` service, the
 long-context solo modes, image mode and music mode (*Music generation*
-below). **`sudo llm-mode agent-4`** does for `qwen4-35b-agent` what
-`heretic-3.8` mode does for `heretic-3.8-agent`.
+below). **`sudo llm-mode agent-4`** and **`sudo llm-mode uncensored-4`** do
+for `qwen4-35b-agent` and `uncensored-4-agent` what `heretic-3.8` mode does
+for `heretic-3.8-agent`.
 **`sudo llm-mode heretic-3.8`** stops `fast` and `whisper-server` and loads
 `heretic-3.8-agent` through the router's `/models/load`, so it is the only
 model on the card, at 196,608 context. Home Assistant has no speech-to-text
 until `sudo llm-mode normal`.
-`llm_mode` reports `agent-3.8`, `heretic-3.8` and `agent-4` mode as `agent`,
+`llm_mode` reports `agent-3.8`, `heretic-3.8`, `agent-4` and `uncensored-4`
+mode as `agent`,
 because the metric classifies by unit state and both run the router without
 `fast`.
 `llama-fast.service` `Wants=whisper-proxy.service`, so however `fast` starts,
 `whisper-server` and its proxy start with it. All models live in `/models`
 (the `llm-pool` disk) and are checksum-verified against Hugging Face at
-download time, except `heretic-3.8`'s GGUF and the vision projector, which come
-from no pinned upstream revision: their hashes are in `/models/gguf/SHA256SUMS`
+download time, except `heretic-3.8`'s GGUF, the vision projector and
+`uncensored-4`'s patched part 1, which match no upstream file: their hashes
+are in `/models/gguf/SHA256SUMS`
 (`sha256sum -c` there). Llama 3.1 8B Q8_0 is also downloaded but not wired into a
 preset today.
 
@@ -323,9 +385,9 @@ preset today.
 model (`hermes -m`, Hermes' `/model`, `llm -m`) gets the card it needs
 without `sudo llm-mode` first. It polls the router's `/models` once a second
 and, for the preset being loaded or held, does what `llm-mode` would:
-`qwen3.8-27b-agent` stops `fast`, `heretic-3.8-agent` and `qwen4-35b-agent`
-stop `fast` and `whisper-server`, and any other preset starts `fast` again
-(whisper with it).
+`qwen3.8-27b-agent` stops `fast`; `heretic-3.8-agent`, `qwen4-35b-agent`
+and `uncensored-4-agent` stop `fast` and `whisper-server`; and any other
+preset starts `fast` again (whisper with it).
 A solo preset loaded beside `fast` holds its weights but fails with
 `UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` at its first request, about 20 s after
 the load starts; stopping `fast` takes a second or two, well inside that. It
@@ -429,9 +491,11 @@ ports directly.
     clarify, vision); no web, browser, messaging or cron. `vision_analyze`
     goes to the session's own preset (`auxiliary.vision`), like the side
     tasks above. llama-server takes images only when the preset loads an
-    `mmproj` (vision projector), and no preset in `models.ini` loads one
-    yet, so until it does the tool returns an error (BACKLOG). Check with
-    `/props?model=<preset>` (with the API key): `"modalities":{"vision":true}`;
+    `mmproj` (vision projector): the four Qwen3.8-27B presets do (*The four
+    Qwen3.8-27B presets read images* above); on `chat`, `humanizer` and the
+    Qwen 4 presets the tool returns an error. Check with
+    `/props?model=qwen3.8-27b-agent` (with the API key):
+    `"modalities":{"vision":true}`;
   - `goals.max_turns: 40` turns per `/goal`, and `agent.max_turns: 100` tool
     calls per turn, with `tool_loop_guardrails` stopping a turn after 4
     identical failures or 6 failures of one tool;
@@ -900,7 +964,7 @@ does the reboot, from `llm-reboot.timer` every 10 minutes. It reboots only when
 |---|---|
 | `/var/run/reboot-required` exists | something installed needs it |
 | 03:00–06:00 `America/Los_Angeles` | the VM itself runs on UTC |
-| `llm_mode{mode="normal"} 1` in `llama.prom` | agent-3.8, heretic-3.8, agent-4, image and music modes are deliberate; a reboot would drop back to normal |
+| `llm_mode{mode="normal"} 1` in `llama.prom` | agent-3.8, heretic-3.8, agent-4, uncensored-4, image and music modes are deliberate; a reboot would drop back to normal |
 | only `llama-fast`, `llama-router` and `whisper-server` hold `/dev/dri/render*` | a job started from a login (a benchmark, `music-instrument-gen`, a test build) or `sd-server` blocks it |
 | no `llamacpp:requests_processing`, and the token counters unchanged for 30 min | catches an agent run pausing between turns |
 | `llama.prom` under 2 minutes old | stale means the busy signals are unknown, so it waits |

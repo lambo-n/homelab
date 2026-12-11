@@ -6,6 +6,7 @@
 #   qwen3.8-27b-agent        llm-mode agent-3.8: stop fast (whisper stays)
 #   heretic-3.8-agent        llm-mode heretic-3.8: stop fast and whisper
 #   qwen4-35b-agent          llm-mode agent-4: stop fast and whisper
+#   uncensored-4-agent       llm-mode uncensored-4: stop fast and whisper
 #   any other preset         llm-mode normal: start fast (whisper with it)
 # A new solo preset needs its own branch below, or it gets fast started
 # beside it (runbooks/ADD-LOCAL-MODEL.md, step 4).
@@ -31,7 +32,7 @@ while sleep 1; do
     || continue
   [ -n "$busy" ] || continue
   # The presets llm-mode's load_alone runs: nothing else on the card.
-  if p=$(grep -xm1 -E 'heretic-3\.8-agent|qwen4-35b-agent' <<<"$busy"); then
+  if p=$(grep -xm1 -E 'heretic-3\.8-agent|qwen4-35b-agent|uncensored-4-agent' <<<"$busy"); then
     if active llama-fast || active whisper-server; then
       echo "$p requested: stopping llama-fast and whisper-server (loaded alone)"
       systemctl stop llama-fast whisper-server
@@ -40,6 +41,11 @@ while sleep 1; do
     if active llama-fast; then
       echo "qwen3.8-27b-agent requested: stopping llama-fast (agent-3.8 mode)"
       systemctl stop llama-fast
+    fi
+    # agent-3.8 mode keeps whisper, which a whisper-less solo preset before
+    # it may have stopped. whisper-proxy Requires= whisper-server.
+    if ! active whisper-server; then
+      echo "qwen3.8-27b-agent requested: starting whisper (agent-3.8 mode)"
       systemctl start whisper-proxy
     fi
   elif ! active llama-fast; then

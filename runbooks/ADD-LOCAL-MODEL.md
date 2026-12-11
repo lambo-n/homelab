@@ -11,7 +11,7 @@ would restart (`.github/scripts/llm-preset-check.py`).
 | # | What | Where | Checked by CI |
 |---|---|---|:-:|
 | 1 | Download, pinned and hash-checked | `/models/gguf` on `llm` | |
-| 1b | Can this llama.cpp run it? A newer build if not | `/models/src/llama.cpp` | |
+| 1b | Can this llama.cpp run it? A newer build if not | `/models/src/llama.cpp-live` | |
 | 2 | Decide: beside `fast` and whisper, or alone | measured on the card | |
 | 3 | Router preset | `scripts/llm/models.ini` | ✓ |
 | 4 | Mode, if it runs alone | `scripts/llm/llm-mode` | ✓ |
@@ -83,11 +83,23 @@ llama-oneapi cmake --build build-sycl -j 8 --target llama-server \
 > version added should differ.
 
 Then, with the card free (a test that can't allocate reports a failure that
-isn't one), run `test-backend-ops -b SYCL0 -o MUL_MAT_ID`, and the same for each op the
-model's graph uses. Load the model once with `llama-server` on a spare port and read
-its log for `not supported, set to disabled`: llama.cpp drops to a slower
+isn't one), test the ops the model's graph uses, one `-o` at a time:
+
+```bash
+llama-oneapi build-sycl/bin/test-backend-ops -b SYCL0 -o MUL_MAT_ID
+```
+
+Load the model once with `llama-server` on a spare port and read its log for
+`not supported, set to disabled`: llama.cpp drops to a slower
 path when a fused op has no SYCL kernel, which works but costs speed (Qwen 4's
 sparse attention does this; see [`../GPU-VM.md`](../GPU-VM.md)).
+
+Loading is not enough: **send it a first request**. A tensor type SYCL
+claims but can't run (a BF16 conv kernel in `uncensored-4`'s upstream GGUF)
+loads cleanly and then aborts with `GGML_ASSERT` at warm-up.
+[`../scripts/llm/gguf-bf16-to-f16`](../scripts/llm/gguf-bf16-to-f16)
+converts such a tensor in a copy of the file; record the copy's hash in
+`/models/gguf/SHA256SUMS`.
 
 A new build runs **every** preset and `fast`, so before it replaces the live
 one, load each existing preset on it: `-agent` presets at full size, since a
@@ -103,6 +115,11 @@ sudo systemctl restart llama-router llama-fast
 ```
 
 Rolling back is the same two commands with the previous build's directory.
+Before build 2223 that is `llama.cpp`, the `v0.4.1` build, kept as it was:
+
+```bash
+sudo ln -sfn llama.cpp /models/src/llama.cpp-live
+```
 
 ## 2. Does it fit beside `fast` and whisper?
 
