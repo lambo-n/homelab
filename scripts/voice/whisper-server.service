@@ -18,7 +18,7 @@ SupplementaryGroups=render video
 # flash attention on or off, while the same file was correct on CPU and f16 was
 # correct on the card at 0.21 s warm (VOICE.md V1f, 2026-09-17).
 #
-# VRAM: measured 27,221 of 32,656 MiB used with qwen27 (65,536), fast and the
+# VRAM: measured 27,221 of 32,656 MiB used with qwen3.8-27b (65,536), fast and the
 # q8_0 model loaded; f16 adds ~220 MiB of weights. Fallback: `-ng -t 8` (CPU,
 # 1.84 s for jfk.wav's 11 s of audio).
 ExecStart=/usr/local/bin/llama-oneapi \

@@ -11,14 +11,14 @@ model:
   # Plain preset name. A name containing "openai/" makes Hermes advertise
   # OpenAI's V4A patch dialect to Qwen (tools/file_tools.py,
   # _is_openai_family_main).
-  # qwen27-agent: the card to itself (`sudo llm-mode agent` on llm first,
-  # which stops llama-fast). `hermes -m heretic` runs beside fast instead,
-  # with no mode switch; `-m heretic-agent` after `sudo llm-mode heretic`.
+  # qwen3.8-27b-agent: the card to itself (`sudo llm-mode agent-3.8` on llm first,
+  # which stops llama-fast). `hermes -m heretic-3.8` runs beside fast instead,
+  # with no mode switch; `-m heretic-3.8-agent` after `sudo llm-mode heretic-3.8`.
   # context_length applies to this default only and must equal the preset's
   # ctx-size in models.ini; any other preset takes its window from
   # providers.llama.models below (Hermes' floor is 64,000,
   # MINIMUM_CONTEXT_LENGTH).
-  default: qwen27-agent
+  default: qwen3.8-27b-agent
   provider: llama
   context_length: 163840
 
@@ -45,16 +45,16 @@ providers:
       presence_penalty: 1.5
     # Context windows for presets other than model.default (which uses
     # model.context_length). Each equals the preset's ctx-size in models.ini;
-    # without one, Hermes takes heretic as 256,000 and never compacts
+    # without one, Hermes takes heretic-3.8 as 256,000 and never compacts
     # before the 65,536 window overflows.
     models:
-      qwen27:
+      qwen3.8-27b:
         context_length: 65536
       chat:
         context_length: 262144
-      heretic:
+      heretic-3.8:
         context_length: 65536
-      heretic-agent:
+      heretic-3.8-agent:
         context_length: 196608
 
 # Every side task on whichever preset the session runs, since a second model

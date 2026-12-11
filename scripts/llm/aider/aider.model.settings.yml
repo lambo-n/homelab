@@ -2,7 +2,7 @@
 # sampling profile except `fast`. extra_body.chat_template_kwargs overrides
 # that per-request, the same override mechanism GPU-VM.md documents for any
 # client -- no change to models.ini needed.
-- name: openai/qwen27
+- name: openai/qwen3.8-27b
   edit_format: diff
   use_repo_map: true
   extra_params:
@@ -10,7 +10,7 @@
       chat_template_kwargs:
         enable_thinking: false
 
-- name: openai/qwen27-agent
+- name: openai/qwen3.8-27b-agent
   edit_format: diff
   use_repo_map: true
   extra_params:
@@ -18,7 +18,7 @@
       chat_template_kwargs:
         enable_thinking: false
 
-- name: openai/heretic
+- name: openai/heretic-3.8
   edit_format: diff
   use_repo_map: true
   extra_params:
@@ -26,7 +26,7 @@
       chat_template_kwargs:
         enable_thinking: false
 
-- name: openai/heretic-agent
+- name: openai/heretic-3.8-agent
   edit_format: diff
   use_repo_map: true
   extra_params:

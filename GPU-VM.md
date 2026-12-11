@@ -74,7 +74,7 @@ the PSU fans; it doesn't prevent them:
   stays at or below 69 °C up to a 200 W cap, so only the stock 275 W cap
   (`normal`) reaches the cliff (6–25 min of heavy load).
 
-Measured at fixed caps under steady `qwen27` load (listening
+Measured at fixed caps under steady `qwen3.8-27b` load (listening
 rating for the whole server, 1 = inaudible … 5 = unbearable). Each step
 holds for at most 5 minutes, too short for the PSU housing to heat up at the
 lower caps, so the *Heard* column shows how soon the PSU fans start, not
@@ -112,7 +112,7 @@ clock below it.
 two profiles and saves it to `/etc/gpu-profile` (outside `/etc/llama`, which is `750` for the API keys, so `status` works without sudo);
 **`gpu-profile.service`** reapplies it at boot, before the inference services,
 because both settings are runtime-only. `sudo llm-mode status` shows the saved
-profile. The profile is independent of the mode: agent mode can run quiet.
+profile. The profile is independent of the mode: agent-3.8 mode can run quiet.
 
 | Profile | Power cap | Clock ceiling | |
 |---|---|---|---|
@@ -166,18 +166,21 @@ user `llama`, plus an image-generation server that has the card to itself
 | `sd-server.service` + `sd-proxy.service` | 8082 | **FLUX.2-dev**, image mode only | not enabled; `sudo llm-mode image` stops every other model on the card first |
 
 **Router presets**, in `/etc/llama/models.ini`. Adding, renaming or resizing
-one means every step in [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md):
+one means every step in [`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md).
+A preset built on a Qwen 27B carries the Qwen version in its name
+(`qwen3.8-27b`, `heretic-3.8`, and the `agent-3.8`/`heretic-3.8` modes), so
+the next generation's presets sit beside these instead of replacing them:
 
 | Preset | Model | Context (beside `fast`) |
 |---|---|---:|
-| `qwen27` | Qwen3.8-27B UD-Q6_K_XL | 65,536 (sized to leave room for `whisper-server` — see [`VOICE.md`](VOICE.md)) |
-| `heretic` | Qwen3.8-27B "Brainwaves HERETIC" NEO-CODER Q6_K (community fine-tune, uncensored), MTP speculative decoding | 65,536 |
+| `qwen3.8-27b` | Qwen3.8-27B UD-Q6_K_XL | 65,536 (sized to leave room for `whisper-server` — see [`VOICE.md`](VOICE.md)) |
+| `heretic-3.8` | Qwen3.8-27B "Brainwaves HERETIC" NEO-CODER Q6_K (community fine-tune, uncensored), MTP speculative decoding | 65,536 |
 | `chat` | Qwen3.6-35B-A3B UD-Q4_K_XL | 262,144 (full) |
 | `humanizer` | [jialinyyzz/humanizer](https://huggingface.co/jialinyyzz/humanizer) 12B Q8_0, rewrites a draft | 8,192 (its limit) |
-| `qwen27-agent` | Qwen3.8-27B UD-Q6_K_XL, alone, MTP speculative decoding | 163,840 (`sudo llm-mode agent` first — stops `llama-fast`) |
-| `heretic-agent` | the `heretic` GGUF, alone, MTP speculative decoding | 196,608 (`sudo llm-mode heretic` loads it) |
+| `qwen3.8-27b-agent` | Qwen3.8-27B UD-Q6_K_XL, alone, MTP speculative decoding | 163,840 (`sudo llm-mode agent-3.8` first — stops `llama-fast`) |
+| `heretic-3.8-agent` | the `heretic-3.8` GGUF, alone, MTP speculative decoding | 196,608 (`sudo llm-mode heretic-3.8` loads it) |
 
-**`qwen27-agent` decodes speculatively with the model's own MTP head**
+**`qwen3.8-27b-agent` decodes speculatively with the model's own MTP head**
 (`spec-type = draft-mtp`, two draft tokens, q8_0 draft KV cache): about
 **39 tok/s** generation against 18.5 without it. Code accepts 89–94% of
 drafted tokens; prose about 47%, so prose gains less. Prompt processing is
@@ -193,16 +196,16 @@ unchanged (~477 tok/s on a 135k prompt, so a full window takes minutes).
 | `journalctl -u llama-router \| grep "draft acceptance"` after a request | `draft acceptance = 0.8…–0.9…` on code, `mean len` ≈ 2.8 |
 | `llm_gpu_vram_used_bytes` in `/var/lib/prometheus/node-exporter/llama.prom` with the preset loaded | ≈ 33.2 GB |
 
-**`heretic` runs MTP beside `fast`.** Its Q6_K is 1.27 GB lighter than
+**`heretic-3.8` runs MTP beside `fast`.** Its Q6_K is 1.27 GB lighter than
 UD-Q6_K_XL, enough for the draft cache at 65,536: about **38 tok/s**, 93%
 acceptance on code, and 29.1 GB on the card with `fast` and `whisper` running
 beside it. Its GGUF embeds an older Qwen template that raises on mid-conversation
 system messages, so the preset uses the patched base template (same tokenizer).
 
-**`heretic-agent` is the same model with the card to itself**, at
-196,608 context, 3× `heretic`'s. The KV plus MTP draft cache costs about
+**`heretic-3.8-agent` is the same model with the card to itself**, at
+196,608 context, 3× `heretic-3.8`'s. The KV plus MTP draft cache costs about
 46 KiB per token at q8_0, and the lighter weights buy ~27k tokens over
-`qwen27-agent`. It holds 33.5 GB on the card (~0.7 GB free) and stays
+`qwen3.8-27b-agent`. It holds 33.5 GB on the card (~0.7 GB free) and stays
 there through a 189k-token prompt: ~485 tok/s prefill (about 6.5 min),
 ~35 tok/s generation on a short prompt, ~12 tok/s at a full window, 97%
 draft acceptance on code. 180,224 is the fallback if a llama.cpp upgrade
@@ -210,8 +213,8 @@ grows the compute buffers.
 
 | Check | Healthy |
 |---|---|
-| `sudo llm-mode heretic` | `heretic-agent loaded alone` |
-| `curl` `/slots?model=heretic-agent` | `n_ctx` 196608 |
+| `sudo llm-mode heretic-3.8` | `heretic-3.8-agent loaded alone` |
+| `curl` `/slots?model=heretic-3.8-agent` | `n_ctx` 196608 |
 | `llm_gpu_vram_used_bytes` with it loaded | ≈ 33.5 GB |
 
 **`humanizer` takes a draft and returns a rewrite**, nothing else: send the
@@ -224,24 +227,25 @@ it keeps numbers well, but rewords direct quotes and its English can be rough.
 No other model should touch the result, because AI detectors then flag it.
 
 > ⚠️ **Any request naming another preset evicts it** (`--models-max 1`),
-> including `GET /slots?model=heretic`, which loads the preset it names.
+> including `GET /slots?model=heretic-3.8`, which loads the preset it names.
 > Poll `/slots` only for the preset that is already loaded.
 
 History and the benchmark table: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#mtp-speculative-decoding-on-qwen27-agent-2026-10-15).
 
-`llm-mode agent|heretic|music-instrument|normal|image|status` (on the guest)
+`llm-mode agent-3.8|heretic-3.8|music-instrument|normal|image|status` (on the guest)
 switches between the always-on `fast` service, the long-context solo mode,
-image mode, music mode (*Music generation* below) and heretic mode.
-**`sudo llm-mode heretic`** stops `fast` and `whisper-server` and loads
-`heretic-agent` through the router's `/models/load`, so it is the only
+image mode, music mode (*Music generation* below) and heretic-3.8 mode.
+**`sudo llm-mode heretic-3.8`** stops `fast` and `whisper-server` and loads
+`heretic-3.8-agent` through the router's `/models/load`, so it is the only
 model on the card, at 196,608 context. Home Assistant has no speech-to-text
 until `sudo llm-mode normal`.
-`llm_mode` reports heretic mode as `agent`, because both run the router
-without `fast`.
+`llm_mode` reports both `agent-3.8` and `heretic-3.8` mode as `agent`,
+because the metric classifies by unit state and both run the router without
+`fast`.
 `llama-fast.service` `Wants=whisper-proxy.service`, so however `fast` starts,
 `whisper-server` and its proxy start with it. All models live in `/models`
 (the `llm-pool` disk) and are checksum-verified against Hugging Face at
-download time, except `heretic`'s GGUF, which was copied in by hand from
+download time, except `heretic-3.8`'s GGUF, which was copied in by hand from
 no pinned upstream revision: its hash is in `/models/gguf/SHA256SUMS`
 (`sha256sum -c` there). Llama 3.1 8B Q8_0 is also downloaded but not wired into a
 preset today.
@@ -273,7 +277,7 @@ ports directly.
 - **CLI chat** — Simon Willison's `llm` (0.35, via `pipx`) on the guest itself,
   configured from `scripts/llm/extra-openai-models.yaml`.
 - **Coding: Aider** (`~/.local/bin/aider`) on the dev VM, against the router
-  (`openai/qwen27` by default). One request per instruction with diff edits,
+  (`openai/qwen3.8-27b` by default). One request per instruction with diff edits,
   rather than an agent loop, so the prompt stays small and the prompt cache
   gets reused. Config in `scripts/llm/aider/`, installed as
   `~/.aider.conf.yml` and `~/.aider.model.settings.yml`. The model settings
@@ -283,9 +287,9 @@ ports directly.
   Claude Code is not used against these models: its per-turn prompt is too
   heavy for a 27B model on this card ([`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#claude-code-wrapper-retired-2026-10-14)).
 - **Agent: Hermes Agent** (v2026.9.24, `~/.local/bin/hermes`), against
-  `qwen27-agent` by default (`sudo llm-mode agent` first), or `heretic`
-  beside `fast` with `hermes -m heretic` (no mode switch, 65,536 context),
-  or `hermes -m heretic-agent` after `sudo llm-mode heretic` (196,608).
+  `qwen3.8-27b-agent` by default (`sudo llm-mode agent-3.8` first), or `heretic-3.8`
+  beside `fast` with `hermes -m heretic-3.8` (no mode switch, 65,536 context),
+  or `hermes -m heretic-3.8-agent` after `sudo llm-mode heretic-3.8` (196,608).
   It edits with its own `patch`
   tool and keeps memory and full session history in `~/.hermes`. Runs as `dev`
   on the dev VM, where `~/.hermes` is a separate 20 GiB disk
@@ -302,11 +306,11 @@ ports directly.
     evict the first; the judge gets a 300 s timeout instead of 60 s;
   - each preset's window: `model.context_length` (163,840) for the default,
     `providers.llama.models.<preset>.context_length` for any other. Without
-    the entry Hermes takes `heretic` as 256,000 and never compacts before
+    the entry Hermes takes `heretic-3.8` as 256,000 and never compacts before
     the server's 65,536 overflows. Each must equal `ctx-size` in `models.ini`;
   - compaction at 64k tokens (`compression.threshold_tokens`) on
-    `qwen27-agent`, not the 75%-of-window floor (~123k): at ~477 tok/s
-    prefill a 123k summary takes ~4 min. On `heretic` the window's own
+    `qwen3.8-27b-agent`, not the 75%-of-window floor (~123k): at ~477 tok/s
+    prefill a 123k summary takes ~4 min. On `heretic-3.8` the window's own
     threshold (55,705) comes first;
   - the API key from `LLAMA_API_KEY` in `~/.hermes/.env` (`key_env`), which
     `install.sh` copies from `~/.config/llama/api-key`; not `key_cmd`, which
@@ -364,7 +368,7 @@ ports directly.
   > ⚠️ **The "ask, don't guess" rules hold only where someone can answer.**
   > With no user (`hermes chat -q`, cron), `clarify` returns "not available"
   > and Qwen proceeds on a guess regardless of `coding_instructions`; one test
-  > raised `qwen27-agent` to a context that cannot load. Use those modes for
+  > raised `qwen3.8-27b-agent` to a context that cannot load. Use those modes for
   > questions, not edits.
 
   > ⚠️ **Hermes runs with all of `dev`'s access** (kubeconfig, `~/.ssh`
@@ -395,12 +399,12 @@ ports directly.
   | Command | Healthy |
   |---|---|
   | `hermes doctor` | `auxiliary task routing resolves: … custom@192.168.50.107`, `Config version up to date (v46)`; only the npm warnings left |
-  | `hermes chat -q "Reply with just OK"`, then on `llm`: `curl -H "Authorization: Bearer …" localhost:8080/slots?model=qwen27-agent` | `temperature` 0.7, `top_p` 0.8, `top_k` 20, `presence_penalty` 1.5, `n_ctx` 163840 |
-  | `hermes -m heretic chat -q "Reply with just OK"`, then the same `curl` with `?model=heretic` | the same sampling, `n_ctx` 65536 |
-  | `grep "API call" ~/.hermes/logs/agent.log` after that session | `model=heretic`, never `qwen27-agent` |
-  | `sudo llm-mode heretic` on `llm`, then `hermes -m heretic-agent chat -q "Reply with just OK"` and the `curl` with `?model=heretic-agent` | the same sampling, `n_ctx` 196608 |
+  | `hermes chat -q "Reply with just OK"`, then on `llm`: `curl -H "Authorization: Bearer …" localhost:8080/slots?model=qwen3.8-27b-agent` | `temperature` 0.7, `top_p` 0.8, `top_k` 20, `presence_penalty` 1.5, `n_ctx` 163840 |
+  | `hermes -m heretic-3.8 chat -q "Reply with just OK"`, then the same `curl` with `?model=heretic-3.8` | the same sampling, `n_ctx` 65536 |
+  | `grep "API call" ~/.hermes/logs/agent.log` after that session | `model=heretic-3.8`, never `qwen3.8-27b-agent` |
+  | `sudo llm-mode heretic-3.8` on `llm`, then `hermes -m heretic-3.8-agent chat -q "Reply with just OK"` and the `curl` with `?model=heretic-3.8-agent` | the same sampling, `n_ctx` 196608 |
   | `grep "Context file" ~/.hermes/logs/agent.log` after a session in `~/homelab` | no `blocked` line |
-  | In an interactive `hermes` session: `/model heretic`, then any message | a reply, with no "could not reach" note on the switch |
+  | In an interactive `hermes` session: `/model heretic-3.8`, then any message | a reply, with no "could not reach" note on the switch |
 
 ### Tool calling
 
@@ -410,7 +414,7 @@ ports directly.
 `ocr_url` (text from a PDF or image; `fetch_url` answers
 `unsupported-content-type` for those, and the model then calls it).
 `agent_tools.py` is the same three plus `run_python` (model-written Python in a
-sandbox), and in use only `qwen27-agent` is pointed at it: `fast` and the other
+sandbox), and in use only `qwen3.8-27b-agent` is pointed at it: `fast` and the other
 presets read fetched pages, so they must never be one prompt injection away
 from running code. Install the files together on the guest, and pass the tools
 file with `--functions`:
@@ -489,7 +493,7 @@ with no network. Then, on the guest:
 | same, asking it to read `http://192.168.50.104:8123/` | `error: "blocked-address: 192.168.50.104"` in the tool result |
 | same, asking it to read `https://mozilla.github.io/pdf.js/web/compressed.tracemonkey-pldi-09.pdf` | `fetch_url` returns `unsupported-content-type`, then an `ocr_url` call with `method: "text-layer"`, `pages: 14` |
 | `ssh llm sudo llm-sandbox bash` | `'bash' is not allow-listed`, exit 2 |
-| `llm -m qwen27 --functions …/agent_tools.py "Use run_python to sum the primes below 1000"` | a `Tool call: run_python(...)` with `exit_code: 0` and `76127` |
+| `llm -m qwen3.8-27b --functions …/agent_tools.py "Use run_python to sum the primes below 1000"` | a `Tool call: run_python(...)` with `exit_code: 0` and `76127` |
 | `echo 'import socket; socket.create_connection(("1.1.1.1",53),2)' \| ssh llm sudo llm-sandbox python-run` | exit code `1` and `Network is unreachable` in the stderr part |
 | `echo 'while True: pass' \| ssh llm sudo llm-sandbox python-run` | no output after 30 s (the unit was killed) |
 | `curl 'http://192.168.50.104:8080/search?q=test&format=json'` | JSON with a non-empty `results` array |
@@ -727,7 +731,7 @@ does the reboot, from `llm-reboot.timer` every 10 minutes. It reboots only when
 |---|---|
 | `/var/run/reboot-required` exists | something installed needs it |
 | 03:00–06:00 `America/Los_Angeles` | the VM itself runs on UTC |
-| `llm_mode{mode="normal"} 1` in `llama.prom` | agent, heretic, image and music modes are deliberate; a reboot would drop back to normal |
+| `llm_mode{mode="normal"} 1` in `llama.prom` | agent-3.8, heretic-3.8, image and music modes are deliberate; a reboot would drop back to normal |
 | only `llama-fast`, `llama-router` and `whisper-server` hold `/dev/dri/render*` | a job started from a login (a benchmark, `music-instrument-gen`, a test build) or `sd-server` blocks it |
 | no `llamacpp:requests_processing`, and the token counters unchanged for 30 min | catches an agent run pausing between turns |
 | `llama.prom` under 2 minutes old | stale means the busy signals are unknown, so it waits |
