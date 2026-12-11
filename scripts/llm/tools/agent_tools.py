@@ -1,6 +1,6 @@
-"""Tools for `qwen27-agent` on VM 105: everything in tools.py plus run_python.
+"""Tools for `qwen3.8-27b-agent` on VM 105: everything in tools.py plus run_python.
 
-    llm -m qwen27-agent --functions ~/.config/io.datasette.llm/tools/agent_tools.py \
+    llm -m qwen3.8-27b-agent --functions ~/.config/io.datasette.llm/tools/agent_tools.py \
         "What is the 40th Fibonacci number?"
 
 Kept apart from tools.py on purpose: run_python executes model-written code, and

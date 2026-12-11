@@ -40,7 +40,10 @@ The rest is for the weights, the context (KV cache) and ~1 GB spare.
 
 - **It fits:** one preset, sized to leave that 1 GB.
 - **It only fits alone**, or it's worth a longer context alone: a preset named
-  `<model>-agent`, and step 4. A model can have both, as `heretic` does.
+  `<model>-agent`, and step 4. A model can have both, as `heretic-3.8` does.
+
+Put the base model's version in the name (`qwen3.8-27b`, `heretic-3.8`), so a
+newer release gets presets beside the old ones rather than taking their names.
 
 ## 3. Preset
 
@@ -63,7 +66,7 @@ Load it with a real request, then read the VRAM figure from step 2 again.
 ## 4. Mode, for a model that runs alone
 
 In `scripts/llm/llm-mode`, add an `unload` line for it to `normal`, and a mode
-that stops `fast` (and whisper if needed) and loads it; `heretic` is the one to
+that stops `fast` (and whisper if needed) and loads it; `heretic-3.8` is the one to
 copy. Install to `/usr/local/sbin/`.
 
 ## 5. Hermes

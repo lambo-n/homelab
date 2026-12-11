@@ -17,14 +17,14 @@
   api_key_name: llama
   supports_tools: true
 
-- model_id: qwen27
-  model_name: qwen27
+- model_id: qwen3.8-27b
+  model_name: qwen3.8-27b
   api_base: "http://127.0.0.1:8080/v1"
   api_key_name: llama
   supports_tools: true
 
-- model_id: heretic
-  model_name: heretic
+- model_id: heretic-3.8
+  model_name: heretic-3.8
   api_base: "http://127.0.0.1:8080/v1"
   api_key_name: llama
   supports_tools: true
@@ -35,16 +35,16 @@
   api_base: "http://127.0.0.1:8080/v1"
   api_key_name: llama
 
-# Needs `sudo llm-mode heretic` first (stops llama-fast); otherwise the load fails.
-- model_id: heretic-agent
-  model_name: heretic-agent
+# Needs `sudo llm-mode heretic-3.8` first (stops llama-fast); otherwise the load fails.
+- model_id: heretic-3.8-agent
+  model_name: heretic-3.8-agent
   api_base: "http://127.0.0.1:8080/v1"
   api_key_name: llama
   supports_tools: true
 
-# Needs `sudo llm-mode agent` first (stops llama-fast); otherwise the load fails.
-- model_id: qwen27-agent
-  model_name: qwen27-agent
+# Needs `sudo llm-mode agent-3.8` first (stops llama-fast); otherwise the load fails.
+- model_id: qwen3.8-27b-agent
+  model_name: qwen3.8-27b-agent
   api_base: "http://127.0.0.1:8080/v1"
   api_key_name: llama
   supports_tools: true

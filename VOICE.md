@@ -98,9 +98,9 @@ Four services on `llm` (VM 105), alongside `llama-fast`/`llama-router` (see
 
 **Measured:** f16 transcribes in 0.21 s warm (first request after a cold start
 takes ~34 s for SYCL kernel compilation, so the unit sends itself a warm-up
-request). With `qwen27` (cut to 65,536 context — see [`GPU-VM.md`](GPU-VM.md)),
+request). With `qwen3.8-27b` (cut to 65,536 context — see [`GPU-VM.md`](GPU-VM.md)),
 `llama-fast` and whisper's f16 model all loaded, VRAM use is 27,221/32,656 MiB,
-leaving ~5.3 GiB free at idle. A 60K-token `qwen27` request ran clean
+leaving ~5.3 GiB free at idle. A 60K-token `qwen3.8-27b` request ran clean
 concurrently with a transcription loop (300/300 correct).
 
 **Is it actually on the GPU?** whisper.cpp's server has no `/metrics` and logs

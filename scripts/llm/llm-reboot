@@ -12,7 +12,7 @@
 # Reboots only if ALL of these hold:
 #   - /var/run/reboot-required exists (unattended-upgrades wrote it)
 #   - inside the window
-#   - llm_mode is "normal": agent, heretic, image and music-instrument modes
+#   - llm_mode is "normal": agent-3.8, heretic-3.8, image and music-instrument modes
 #     are someone's deliberate choice, and a reboot would silently undo them
 #   - only llama-fast, llama-router and whisper-server hold the GPU: a job
 #     started from a login (a benchmark, music-instrument-gen, a test build)
