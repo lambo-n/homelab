@@ -511,15 +511,24 @@ History and the restore-test numbers:
   (`sas-vm:vm-101-disk-0` on `sas-pool`, ext4 labelled `hermes`, `nofail` in
   `/etc/fstab`), mounted at exactly that path because the venv holds absolute
   paths ([`SAS-STORAGE.md`](SAS-STORAGE.md)). **`scripts/llm/hermes/` is the
-  whole setup**: `config.yaml`, `SOUL.md`, the humanizer skill, and `install.sh`,
-  which installs the pinned release and copies them into `~/.hermes/` on any
-  Linux machine on the LAN (re-run with `--config-only` after editing any of
-  them). The config:
+  whole setup**: `config.yaml`, `SOUL.md`, the humanizer skill, `patches/`
+  (local fixes to the release's source), and `install.sh`, which installs the
+  pinned release, applies the patches and copies the rest into `~/.hermes/` on
+  any Linux machine on the LAN (re-run with `--config-only` after editing any
+  of them). A patch that fails to apply stops `install.sh`, so check them
+  when the pinned version changes. The config:
   - every side task (compression, session search, `/goal`'s judge) on
     whichever preset the session runs: each names the provider but no model,
     so it follows `-m` and `/model`, since a second model would evict the
-    first. The judge gets 300 s instead of 60 s, and compression 600 s with
-    thinking off. The background memory review is off: each one is another
+    first. The CLI and TUI run `/goal`'s judge outside the turn that records
+    the live model, so stock v2026.9.24 sends it to `model.default`;
+    [`goal-judge-live-model.patch`](scripts/llm/hermes/patches/goal-judge-live-model.patch)
+    hands it the session's runtime. Check: on a `/goal` run with a
+    non-default preset, `~/.hermes/logs/agent.log` shows
+    `Auxiliary goal_judge: using llama (<that preset>)` after each turn, and
+    `journalctl -u llama-router | grep "loading model"` on VM 105 shows no
+    load between turns. The judge gets 300 s instead of 60 s, and
+    compression 600 s with thinking off. The background memory review is off: each one is another
     full-context request on the single slot;
   - each preset's window: `model.context_length` (163,840) for the default,
     `providers.llama.models.<preset>.context_length` for any other. Without
