@@ -175,3 +175,20 @@ source patch:
 [`patches/goal-judge-live-model.patch`](../scripts/llm/hermes/patches/goal-judge-live-model.patch).
 Checked by resolving the aux model with and without the scope (config default
 outside, `uncensored-4-agent` inside, default again after).
+
+## goal-supervisor: escalate a focus nobody replaces (2026-12-11)
+
+A `/goal` session repeated the same verification task for six turns. The
+supervisor had set that focus, then every review for five turns in a row
+timed out at 240 s or finished too late to act. Each fell back to
+`continue` and left the focus in place, so the agent kept getting the same
+task. The goal judge sees one turn at a time, and with the end goal unmet it
+said `continue` every time. The goal-stagnation pause in Hermes compares a
+SHA-256 of each reply, and these replies differed in byte counts, run ids and
+turn numbers, so it never matched.
+
+The plugin now escalates after three fail-open reviews in a row (timeout,
+error or too late to act) and when one focus has run six turns, two past the
+review prompt's "make it smaller" warning. On that session's log, the first
+rule would have paused the goal on the third failed review instead of
+letting it run.
