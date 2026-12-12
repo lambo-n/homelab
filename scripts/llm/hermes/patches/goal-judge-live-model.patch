@@ -1,0 +1,80 @@
+Hermes Agent v2026.9.24: run the /goal judge on the session's live model.
+
+The CLI and TUI goal loops call the judge after the turn, outside the context
+where turn_context.set_runtime_main() records the live -m / /model runtime, so
+auxiliary.goal_judge (provider set, no model) resolved model.default from
+config.yaml. On the single-slot router every verdict loaded that preset,
+evicting the worker's model and its prompt cache. judge_runtime_scope() binds
+the agent's runtime around the judge call. The gateway path already carries the
+context and is untouched.
+
+Applied by ../install.sh (git apply in ~/.hermes/hermes-agent).
+
+diff --git a/hermes_cli/cli_loops_mixin.py b/hermes_cli/cli_loops_mixin.py
+index 9916b12..0dbf899 100644
+--- a/hermes_cli/cli_loops_mixin.py
++++ b/hermes_cli/cli_loops_mixin.py
+@@ -700,8 +700,10 @@ class CLILoopsMixin:
+             _active_deleg = count_active_delegations(getattr(self.agent, "session_id", None))
+         except Exception:
+             _bg_procs = None
+-        decision = mgr.evaluate_after_turn(
+-            last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
++        from hermes_cli.goals import judge_runtime_scope
++        with judge_runtime_scope(getattr(self, "agent", None)):   # judge on the live -m preset, not model.default
++            decision = mgr.evaluate_after_turn(
++                last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
+         _print_decision_message(decision)
+         if decision.get("should_continue"):
+             prompt = decision.get("continuation_prompt")
+diff --git a/hermes_cli/goals.py b/hermes_cli/goals.py
+index 500096e..d8b2f72 100644
+--- a/hermes_cli/goals.py
++++ b/hermes_cli/goals.py
+@@ -852,6 +852,29 @@ def _render_background_block(background_processes: Optional[List[Dict[str, Any]]
+     return JUDGE_BACKGROUND_BLOCK_TEMPLATE.format(background_lines="\n".join(lines))
+ 
+ 
++def judge_runtime_scope(agent: Any):
++    """Context manager binding *agent*'s live main runtime for the goal judge's auxiliary call.
++
++    The judge runs after the turn, outside the agent thread whose set_runtime_main binding is
++    context-local, so without this it resolves model.default from config.yaml rather than the live
++    -m / /model preset. On a single-slot llama server that swaps models on every verdict.
++    No agent or no model: a no-op scope (config routing as before)."""
++    import contextlib
++
++    runtime = None
++    with contextlib.suppress(Exception):
++        if agent is not None:
++            runtime = {k: getattr(agent, k, "") or "" for k in (
++                "provider", "model", "base_url", "api_key", "api_mode", "auth_mode",
++                "requested_provider", "session_id")}
++            if not str(runtime.get("model") or "").strip():
++                runtime = None
++    if runtime is None:
++        return contextlib.nullcontext()
++    from agent.auxiliary_client import scoped_runtime_main
++    return scoped_runtime_main(runtime)
++
++
+ def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout: Optional[float]) -> str:
+     """Route through call_llm so auxiliary.goal_judge.* config (provider/model, extra_body,
+     reasoning_effort, retries) all apply. Returns the raw reply text."""
+diff --git a/tui_gateway/prompt_turn.py b/tui_gateway/prompt_turn.py
+index 32cad04..c83e0cc 100644
+--- a/tui_gateway/prompt_turn.py
++++ b/tui_gateway/prompt_turn.py
+@@ -362,8 +362,10 @@ def _goal_followup_after_turn(
+                 _active_deleg = count_active_delegations(getattr(session.get("agent"), "session_id", None))
+             except Exception:
+                 _bg_procs = None
+-            decision = goal_mgr.evaluate_after_turn(
+-                raw, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
++            from hermes_cli.goals import judge_runtime_scope
++            with judge_runtime_scope(session.get("agent")):   # judge on the live -m preset, not model.default
++                decision = goal_mgr.evaluate_after_turn(
++                    raw, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
+             if verdict_msg := decision.get("message") or "":
+                 _emit("status.update", sid, {"kind": "goal", "text": verdict_msg})
+             if decision.get("should_continue") and (

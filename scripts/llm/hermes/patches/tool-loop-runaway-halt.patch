@@ -1,0 +1,231 @@
+Hermes Agent v2026.9.24: refuse and then halt an identical tool call that
+keeps returning the same result.
+
+Stock Hermes only notices a successful call repeated with identical arguments
+and result (a notice from the third repeat), and halts it only with hard stops
+on. Here, once the streak reaches three, the next repeat of that call is
+refused without running, and the turn halts at
+tool_loop_guardrails.hard_stop_after.idempotent_no_progress (6 in config.yaml).
+A model that changes its arguments resets the streak. With hard stops off, a
+runaway backstop halts a repeated call, or a repeating 2-4 call cycle, at 8.
+Pollers (process_manage, *_get_result, *_poll) stay exempt. Tests in
+tests/agent/test_stall_guards.py.
+
+Applied by ../install.sh (git apply in ~/.hermes/hermes-agent).
+
+diff --git a/agent/tool_guardrails.py b/agent/tool_guardrails.py
+index c6dd1f3..c0ec68b 100644
+--- a/agent/tool_guardrails.py
++++ b/agent/tool_guardrails.py
+@@ -36,6 +36,9 @@ STALL_GUARD_REPEATABLE_TOOLS = frozenset({"process_manage"})
+ _STALL_GUARD_REPEATABLE_SUFFIXES = ("_get_result", "_poll")  # generated / MCP poller conventions
+ # Nth consecutive identical (tool, args, result) call that fires the notice; 3 tolerates one double-check.
+ STALL_GUARD_IDENTICAL_CALL_THRESHOLD = 3
++# Unconditional runaway backstop even when hard_stop_enabled is false (e.g. default CLI/subagent):
++# 8 consecutive identical non-poller calls or cycle laps is never legitimate progress.
++STALL_GUARD_RUNAWAY_HALT_THRESHOLD = 8
+ # Repeating multi-call cycles (A,B,A,B,... with identical args AND results) defeat the
+ # consecutive streak above — every alternation resets it, so a model replaying the same
+ # 2–4 call batch each iteration ran to the budget unflagged (port of can1357/oh-my-pi#10521,
+@@ -262,6 +265,10 @@ _DECISION_MESSAGES: dict[str, str] = {
+         "{tool_name} returned the same result {count} times. Use the result already provided "
+         "or change the query instead of repeating it unchanged."
+     ),
++    "identical_call_streak_refuse": (
++        "Refused {tool_name}: this exact call already returned the same result {count} times in a row. "
++        "It was NOT executed. Do not repeat it — change arguments, inspect a different file, or use a different tool."
++    ),
+     "identical_call_streak_halt": (
+         "Stopped {tool_name}: the same call with identical arguments returned the same result "
+         "{count} times in a row. Stop repeating it unchanged; use the result already provided or change strategy."
+@@ -368,6 +375,24 @@ class ToolCallGuardrailController:
+         record = self._no_progress.get(signature) if self._is_idempotent(tool_name) else None
+         if record is not None and record[1] >= self.config.no_progress_block_after:
+             return self._decide("block", "idempotent_no_progress_block", tool_name, record[1], signature)
++        if (
++            exact_count == 0
++            and not is_stall_guard_repeatable(tool_name)
++            and self._identical_streak_sig == signature
++            and self._identical_streak_count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD
++        ):
++            next_count = self._identical_streak_count + 1
++            if next_count < self.config.no_progress_block_after:
++                self._identical_streak_count = next_count
++                return self._decide(
++                    "refuse",
++                    "identical_call_streak_refuse",
++                    tool_name,
++                    next_count - 1,
++                    signature,
++                )
++            self._identical_streak_count = next_count
++            return self._decide("halt", "identical_call_streak_halt", tool_name, next_count, signature)
+         return allow
+ 
+     def after_call(
+@@ -462,9 +487,14 @@ class ToolCallGuardrailController:
+         if not is_stall_guard_repeatable(tool_name) and count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
+             notice = _IDENTICAL_CALL_NOTICE.format(ordinal=_ordinal(count), tool_name=tool_name)
+             # The no-progress BLOCK in before_call only covers idempotent_tools; this streak
+-            # is tool-agnostic, so with hard stops on, halt at the same threshold (a model
+-            # replaying a successful `terminal` call otherwise runs to the budget).
+-            if self.config.hard_stop_enabled and count >= self.config.no_progress_block_after and self._halt_decision is None:
++            # is tool-agnostic, so with hard stops on, halt at no_progress_block_after (or at the
++            # runaway backstop even when hard_stop_enabled is false so a 27B model cannot spin 50x).
++            halt_at = (
++                self.config.no_progress_block_after
++                if self.config.hard_stop_enabled
++                else (STALL_GUARD_RUNAWAY_HALT_THRESHOLD if self.config.warnings_enabled else None)
++            )
++            if halt_at is not None and count >= halt_at and self._halt_decision is None:
+                 self._decide("halt", "identical_call_streak_halt", tool_name, count, signature)
+ 
+         # Batch-cycle detection (oh-my-pi#10521): a repeating multi-call cycle resets the
+@@ -478,7 +508,12 @@ class ToolCallGuardrailController:
+             if cycle is not None:
+                 period, laps = cycle
+                 notice = _IDENTICAL_CYCLE_NOTICE.format(count=laps, period=period, tool_name=tool_name)
+-                if self.config.hard_stop_enabled and laps >= self.config.no_progress_block_after and self._halt_decision is None:
++                halt_at = (
++                    self.config.no_progress_block_after
++                    if self.config.hard_stop_enabled
++                    else (STALL_GUARD_RUNAWAY_HALT_THRESHOLD if self.config.warnings_enabled else None)
++                )
++                if halt_at is not None and laps >= halt_at and self._halt_decision is None:
+                     self._decide("halt", "identical_cycle_halt", tool_name, laps, signature, period=period)
+ 
+         stub = None
+diff --git a/tests/agent/test_stall_guards.py b/tests/agent/test_stall_guards.py
+index c4b9f54..e2547d4 100644
+--- a/tests/agent/test_stall_guards.py
++++ b/tests/agent/test_stall_guards.py
+@@ -485,3 +485,129 @@ def test_promoted_reasoning_detector_ignores_thai_stated_answers():
+         "พรุ่งนี้จะฝนตกทั่วประเทศ",  # "tomorrow it will rain" — not a first-person action verb
+     ):
+         assert not promoted_reasoning_announces_action(text), text
++
++
++def test_runaway_identical_call_streak_halts_even_when_hard_stop_disabled():
++    from agent.tool_guardrails import (
++        STALL_GUARD_IDENTICAL_CALL_THRESHOLD,
++        STALL_GUARD_RUNAWAY_HALT_THRESHOLD,
++        ToolCallGuardrailConfig,
++        ToolCallGuardrailController,
++    )
++
++    ctrl = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=False))
++    args = {"command": "strings libroblox.so | grep ScriptExecutor"}
++    for idx in range(1, STALL_GUARD_RUNAWAY_HALT_THRESHOLD):
++        obs = ctrl.observe_call("terminal", args, "same output", tool_call_id=f"c{idx}")
++        if idx >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
++            assert obs.notice is not None
++        else:
++            assert obs.notice is None
++        assert ctrl.halt_decision is None
++
++    obs = ctrl.observe_call(
++        "terminal",
++        args,
++        "same output",
++        tool_call_id=f"c{STALL_GUARD_RUNAWAY_HALT_THRESHOLD}",
++    )
++    assert obs.notice is not None
++    assert ctrl.halt_decision is not None
++    assert ctrl.halt_decision.code == "identical_call_streak_halt"
++    assert ctrl.halt_decision.count == STALL_GUARD_RUNAWAY_HALT_THRESHOLD
++    assert ctrl.halt_decision.should_halt is True
++
++
++def test_runaway_identical_call_keeps_poller_tools_exempt():
++    from agent.tool_guardrails import (
++        STALL_GUARD_RUNAWAY_HALT_THRESHOLD,
++        ToolCallGuardrailConfig,
++        ToolCallGuardrailController,
++    )
++
++    ctrl = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=False))
++    args = {"session_id": "proc-1", "action": "poll"}
++    for idx in range(1, STALL_GUARD_RUNAWAY_HALT_THRESHOLD + 4):
++        ctrl.observe_call("process_manage", args, "still running", tool_call_id=f"p{idx}")
++        assert ctrl.halt_decision is None
++
++
++def test_hard_stop_enabled_halts_at_configured_threshold():
++    from agent.tool_guardrails import (
++        ToolCallGuardrailConfig,
++        ToolCallGuardrailController,
++    )
++
++    ctrl = ToolCallGuardrailController(
++        ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=4)
++    )
++    args = {"command": "echo hi"}
++    for idx in range(1, 4):
++        ctrl.observe_call("terminal", args, "hi", tool_call_id=f"h{idx}")
++        assert ctrl.halt_decision is None
++
++    ctrl.observe_call("terminal", args, "hi", tool_call_id="h4")
++    assert ctrl.halt_decision is not None
++    assert ctrl.halt_decision.code == "identical_call_streak_halt"
++    assert ctrl.halt_decision.should_halt is True
++
++
++def test_identical_call_streak_refuses_in_turn_before_halting():
++    from agent.tool_guardrails import (
++        ToolCallGuardrailConfig,
++        ToolCallGuardrailController,
++    )
++
++    ctrl = ToolCallGuardrailController(
++        ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=6)
++    )
++    args = {"command": "grep control ~/cordial.log"}
++    # Calls 1..3 execute normally
++    for idx in range(1, 4):
++        assert ctrl.before_call("terminal", args).action == "allow"
++        ctrl.after_call("terminal", args, "same line", failed=False)
++        ctrl.observe_call("terminal", args, "same line", tool_call_id=f"r{idx}", failed=False)
++        assert ctrl.halt_decision is None
++
++    # Calls 4 and 5 are refused without executing or halting the turn
++    for _ in range(2):
++        d = ctrl.before_call("terminal", args)
++        assert d.action == "refuse"
++        assert d.code == "identical_call_streak_refuse"
++        assert d.allows_execution is False
++        assert d.should_halt is False
++        assert ctrl.halt_decision is None
++
++    # Call 6 escalates to hard halt
++    d6 = ctrl.before_call("terminal", args)
++    assert d6.action == "halt"
++    assert d6.code == "identical_call_streak_halt"
++    assert d6.should_halt is True
++    assert ctrl.halt_decision is d6
++
++
++def test_identical_call_streak_refusal_resets_when_model_pivots():
++    from agent.tool_guardrails import (
++        ToolCallGuardrailConfig,
++        ToolCallGuardrailController,
++    )
++
++    ctrl = ToolCallGuardrailController(
++        ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=6)
++    )
++    args_a = {"command": "grep control ~/cordial.log"}
++    args_b = {"command": "ls -la /tmp"}
++    for idx in range(1, 4):
++        assert ctrl.before_call("terminal", args_a).action == "allow"
++        ctrl.after_call("terminal", args_a, "same", failed=False)
++        ctrl.observe_call("terminal", args_a, "same", tool_call_id=f"a{idx}", failed=False)
++
++    assert ctrl.before_call("terminal", args_a).action == "refuse"
++    # Model pivots to a different command -> allowed and resets streak
++    assert ctrl.before_call("terminal", args_b).action == "allow"
++    ctrl.after_call("terminal", args_b, "other", failed=False)
++    ctrl.observe_call("terminal", args_b, "other", tool_call_id="b1", failed=False)
++    assert ctrl.halt_decision is None
++    assert ctrl.before_call("terminal", args_a).action == "allow"
++
++
