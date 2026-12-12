@@ -528,8 +528,10 @@ History and the restore-test numbers:
     `Auxiliary goal_judge: using llama (<that preset>)` after each turn, and
     `journalctl -u llama-router | grep "loading model"` on VM 105 shows no
     load between turns. The judge gets 300 s instead of 60 s, and
-    compression 600 s with thinking off. The background memory review is off: each one is another
-    full-context request on the single slot;
+    compression 600 s with thinking off. The background memory review is
+    off: each one is another full-context request on the single slot
+    ([`background-review-compression-toggle.patch`](scripts/llm/hermes/patches/background-review-compression-toggle.patch)
+    adds `auxiliary.background_review.compression_enabled` for when it's on);
   - each preset's window: `model.context_length` (163,840) for the default,
     `providers.llama.models.<preset>.context_length` for any other. Without
     the entry Hermes takes `heretic-3.8` as 256,000 and never compacts before
@@ -562,7 +564,18 @@ History and the restore-test numbers:
     `"modalities":{"vision":true}`;
   - `goals.max_turns: 40` turns per `/goal`, and `agent.max_turns: 100` tool
     calls per turn, with `tool_loop_guardrails` stopping a turn after 4
-    identical failures or 6 failures of one tool;
+    identical failures or 6 failures of one tool. A successful call repeated
+    with the same arguments and result is refused unrun after its third time
+    and stops the turn at the sixth
+    ([`tool-loop-runaway-halt.patch`](scripts/llm/hermes/patches/tool-loop-runaway-halt.patch));
+    pollers are exempt;
+  - a `/goal` that stalls pauses rather than spending its turns
+    ([`goal-stagnation-pause.patch`](scripts/llm/hermes/patches/goal-stagnation-pause.patch)):
+    after 2 turns in a row that end empty, `[response interrupted]` or
+    halted by the guardrail, or 3 that stall or repeat the previous reply
+    word for word. Each continuation prompt carries the turn count and the
+    judge's last reason, plus a don't-repeat warning after a stalled turn;
+    `/goal resume` resets the counters;
   - `verify_on_stop: false`: its nudges withheld replies and injected
     "[response interrupted]" markers mid-run;
   - `AGENTS.md` and the other instruction files write-protected

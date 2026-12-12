@@ -1,0 +1,309 @@
+Hermes Agent v2026.9.24: pause a /goal whose turns stall instead of spending
+the turn budget on them.
+
+The goal manager tracks each turn's final reply. It pauses the goal after 2
+turns in a row that end empty, "[response interrupted]", or halted by the tool
+loop guardrail, and after 3 turns in a row that are stalled or repeat the
+previous reply word for word (sha256 fingerprint). A guardrail-halt turn whose
+boilerplate reply the judge reads as "blocked" goes through this tracker
+instead of pausing as unachievable. The continuation prompt carries
+"Progress: turn N/max" plus the judge's last reason, and after a stalled turn
+a warning not to repeat the same steps. /goal resume resets the counters.
+looks_like_degenerate_final() treats "[response interrupted]" as degenerate,
+so the turn's recovery path runs on it. Tests in tests/hermes_cli/test_goals.py
+and tests/agent/test_degenerate_final_recovery.py.
+
+Applied by ../install.sh (git apply in ~/.hermes/hermes-agent).
+
+diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
+index cfb6e70..d7cfdd7 100644
+--- a/agent/agent_runtime_helpers.py
++++ b/agent/agent_runtime_helpers.py
+@@ -3080,6 +3080,8 @@ def looks_like_degenerate_final(text: str, user_message: Any = None) -> bool:
+     non-ASCII letters, a terse non-Latin reply ("是", "Готово") is an answer, not a collapse.
+     """
+     t = (text or "").strip()
++    if t == _INTERRUPTED_PLACEHOLDER:
++        return True
+     if not t or len(t) > _DEGENERATE_FINAL_MAX_CHARS or t.endswith(_SENTENCE_TERMINALS):
+         return False
+     if t[0] in _DEGENERATE_LEADING_PUNCT and len(t) > 1 and t[1].isalpha():
+diff --git a/hermes_cli/goals.py b/hermes_cli/goals.py
+index 500096e..19a89c5 100644
+--- a/hermes_cli/goals.py
++++ b/hermes_cli/goals.py
+@@ -9,6 +9,7 @@ failures are fail-OPEN (``continue``); the turn budget is the backstop.
+ from __future__ import annotations
+ 
+ import asyncio
++import hashlib
+ import json
+ import logging
+ import os
+@@ -44,6 +45,10 @@ DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES = 3
+ # Consecutive transport failures (401, timeout, DNS) before auto-pause: a broken API key returns
+ # 401 every call and must not spend every turn on an unreachable judge.
+ DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES = 5
++# Consecutive empty / "[response interrupted]" responses or identical repeated responses before
++# auto-pausing the loop so a wedged model cannot burn the full turn budget cloning a dead loop.
++DEFAULT_MAX_CONSECUTIVE_INTERRUPTED_TURNS = 2
++DEFAULT_MAX_CONSECUTIVE_STAGNANT_TURNS = 3
+ 
+ # Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A
+ # failed gate short-circuits the judge — its output IS the continuation prompt, so the agent works
+@@ -409,6 +414,9 @@ class GoalState:
+     # Tracked separately from parse failures: a broken API key returns 401 every call and must
+     # auto-pause instead of burning the budget on an unreachable judge.
+     consecutive_transport_failures: int = 0   # judge API/transport errors in a row
++    last_response_fingerprint: Optional[str] = None
++    consecutive_stagnant_turns: int = 0       # identical / interrupted responses in a row
++    consecutive_interrupted_turns: int = 0    # empty / "[response interrupted]" responses in a row
+     # User-added criteria (/subgoal). Both the judge and continuation prompts include them.
+     subgoals: List[str] = field(default_factory=list)
+     # Wait barrier (judge ``wait`` verdict or ``/goal wait``): parks the loop instead of re-poking the
+@@ -436,7 +444,17 @@ class GoalState:
+     def from_json(cls, raw: str) -> "GoalState":
+         data = json.loads(raw)
+         raw_subgoals = data.get("subgoals") or []
+-        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations")}
++        ints = {
++            k: int(data.get(k) or 0)
++            for k in (
++                "turns_used",
++                "consecutive_parse_failures",
++                "consecutive_transport_failures",
++                "consecutive_stagnant_turns",
++                "consecutive_interrupted_turns",
++                "waiting_on_delegations",
++            )
++        }
+         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since")}
+         return cls(
+             goal=data.get("goal", ""),
+@@ -445,6 +463,7 @@ class GoalState:
+             last_verdict=data.get("last_verdict"),
+             last_reason=data.get("last_reason"),
+             paused_reason=data.get("paused_reason"),
++            last_response_fingerprint=data.get("last_response_fingerprint"),
+             subgoals=[str(s).strip() for s in raw_subgoals if str(s).strip()] if isinstance(raw_subgoals, list) else [],
+             waiting_on_pid=(int(data["waiting_on_pid"]) if data.get("waiting_on_pid") else None),
+             waiting_on_session=(str(data["waiting_on_session"]) if data.get("waiting_on_session") else None),
+@@ -1173,6 +1192,9 @@ class GoalManager:
+             return None
+         self._state.status = "active"
+         self._state.paused_reason = None
++        self._state.consecutive_stagnant_turns = 0
++        self._state.consecutive_interrupted_turns = 0
++        self._state.last_response_fingerprint = None
+         self._state.clear_wait()   # resuming starts fresh
+         if reset_budget:
+             self._state.turns_used = 0
+@@ -1491,11 +1513,17 @@ class GoalManager:
+             if parked is not None:
+                 return parked
+ 
++        resp_norm = (last_response or "").strip()
++        is_guardrail_halt = resp_norm.startswith("I stopped retrying because I kept running ")
++
+         # BLOCKED is NOT done: pause so the user sees the judge's reason and can re-scope or override,
+         # instead of burning turns on an unachievable goal or waving it through as complete.
+         # BLOCKED verdict: the judge ruled the goal genuinely cannot be satisfied as stated (impossible, out
+         # of scope, needs user input). See #100954.
+-        if verdict == "blocked":
++        # Exception: a guardrail-halt turn emits a boilerplate "how would you like to proceed" reply
++        # that the judge can mistake for "blocked"; route it through the interruption/stagnation
++        # tracker below so turn 1 continues with an anti-repeat warning and turn 2 pauses as stalled.
++        if verdict == "blocked" and not is_guardrail_halt:
+             return self._pause_decision(
+                 f"judged unachievable: {reason}", "blocked", reason,
+                 f"🚫 Goal judged unachievable — paused: {reason} Re-scope with /goal set, or override with /goal resume.",
+@@ -1527,6 +1555,34 @@ class GoalManager:
+         if state.turns_used >= state.max_turns:
+             return self._budget_pause(state, "continue", reason)
+ 
++        is_interrupted = resp_norm in ("", "[response interrupted]") or is_guardrail_halt
++        fp = hashlib.sha256(resp_norm.encode("utf-8")).hexdigest()[:16]
++        state.consecutive_interrupted_turns = state.consecutive_interrupted_turns + 1 if is_interrupted else 0
++        is_stagnant = is_interrupted or (
++            state.last_response_fingerprint is not None and fp == state.last_response_fingerprint
++        )
++        state.consecutive_stagnant_turns = state.consecutive_stagnant_turns + 1 if is_stagnant else 0
++        state.last_response_fingerprint = fp
++
++        if state.consecutive_interrupted_turns >= DEFAULT_MAX_CONSECUTIVE_INTERRUPTED_TURNS:
++            n_int = state.consecutive_interrupted_turns
++            return self._pause_decision(
++                f"agent stalled (interrupted/empty/guardrail-halted) {n_int} turns in a row",
++                "continue",
++                reason,
++                f"⏸ Goal paused — agent stalled (interrupted, empty, or halted by tool loop guardrail) "
++                f"{n_int} turns in a row ({state.turns_used}/{state.max_turns}). Inspect the session and use /goal resume when ready.",
++            )
++        if state.consecutive_stagnant_turns >= DEFAULT_MAX_CONSECUTIVE_STAGNANT_TURNS:
++            n_stag = state.consecutive_stagnant_turns
++            return self._pause_decision(
++                f"agent repeated the same response {n_stag} turns in a row",
++                "continue",
++                reason,
++                f"⏸ Goal paused — agent repeated the same response {n_stag} turns in a row "
++                f"({state.turns_used}/{state.max_turns}). Update AGENTS.md or intervene, then /goal resume.",
++            )
++
+         self._save()
+         return _decision(
+             "active", True, self.next_continuation_prompt(), "continue", reason,
+@@ -1542,10 +1598,25 @@ class GoalManager:
+             contract_block = s.contract.render_block()
+             if s.subgoals:
+                 contract_block = f"{contract_block}\n{_render_extra_criteria(s.subgoals)}"
+-            return CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE.format(goal=s.goal, contract_block=contract_block)
+-        if s.subgoals:
+-            return CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE.format(goal=s.goal, subgoals_block=s.render_subgoals_block())
+-        return CONTINUATION_PROMPT_TEMPLATE.format(goal=s.goal)
++            base = CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE.format(goal=s.goal, contract_block=contract_block)
++        elif s.subgoals:
++            base = CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE.format(goal=s.goal, subgoals_block=s.render_subgoals_block())
++        else:
++            base = CONTINUATION_PROMPT_TEMPLATE.format(goal=s.goal)
++
++        notes: List[str] = []
++        if s.turns_used > 0:
++            progress = f"Progress: turn {s.turns_used}/{s.max_turns}"
++            if s.last_reason:
++                progress += f" — Judge feedback: {s.last_reason}"
++            notes.append(progress)
++        if s.consecutive_stagnant_turns >= 1:
++            notes.append(
++                "WARNING: Your previous turn ended interrupted or repeated an earlier response. "
++                "Do NOT repeat the same command sequence — inspect current files/state, record "
++                "dead ends in AGENTS.md, and take a genuinely different step."
++            )
++        return f"{base}\n\n" + "\n".join(notes) if notes else base
+ 
+     def render_contract(self) -> str:
+         """Public helper for the /goal show + /goal draft slash commands."""
+diff --git a/tests/agent/test_degenerate_final_recovery.py b/tests/agent/test_degenerate_final_recovery.py
+index 5bfd654..5d95977 100644
+--- a/tests/agent/test_degenerate_final_recovery.py
++++ b/tests/agent/test_degenerate_final_recovery.py
+@@ -108,7 +108,7 @@ class TestFragmentAfterToolWork:
+ class TestLooksLikeDegenerateFinal:
+     EN = "Build the workbook and report back."
+ 
+-    @pytest.mark.parametrize("text", ["пар", "?warming up", ",and", "ошибка", "!warming"])
++    @pytest.mark.parametrize("text", ["пар", "?warming up", ",and", "ошибка", "!warming", "[response interrupted]"])
+     def test_fragments_in_an_english_conversation(self, text):
+         assert looks_like_degenerate_final(text, user_message=self.EN)
+ 
+diff --git a/tests/hermes_cli/test_goals.py b/tests/hermes_cli/test_goals.py
+index 9ba59b4..9af0b98 100644
+--- a/tests/hermes_cli/test_goals.py
++++ b/tests/hermes_cli/test_goals.py
+@@ -950,3 +950,107 @@ def test_goal_session_db_is_the_registry_shared_handle(hermes_home):
+     finally:
+         goals._DB_CACHE.clear()
+         registry.release_or_close(db)
++
++
++class TestGoalStagnationAutoPause:
++    def test_pauses_after_consecutive_interrupted_responses(self, hermes_home):
++        from hermes_cli import goals
++        from hermes_cli.goals import GoalManager
++
++        mgr = GoalManager(session_id="stagnant-int-sid", default_max_turns=20)
++        mgr.set("ship injector")
++
++        with patch.object(
++            goals, "judge_goal", return_value=("continue", "still working", False, None, False)
++        ):
++            d1 = mgr.evaluate_after_turn("[response interrupted]")
++            assert d1["should_continue"] is True
++            assert mgr.state.consecutive_interrupted_turns == 1
++            assert "Progress: turn 1/20" in d1["continuation_prompt"]
++            assert "Judge feedback: still working" in d1["continuation_prompt"]
++            assert "Do NOT repeat the same command sequence" in d1["continuation_prompt"]
++
++            d2 = mgr.evaluate_after_turn("[response interrupted]")
++            assert d2["should_continue"] is False
++            assert d2["status"] == "paused"
++            assert mgr.state.consecutive_interrupted_turns == 2
++
++    def test_pauses_after_consecutive_identical_responses(self, hermes_home):
++        from hermes_cli import goals
++        from hermes_cli.goals import GoalManager
++
++        mgr = GoalManager(session_id="stagnant-rep-sid", default_max_turns=20)
++        mgr.set("ship injector")
++
++        with patch.object(
++            goals, "judge_goal", return_value=("continue", "keep going", False, None, False)
++        ):
++            d1 = mgr.evaluate_after_turn("trying the same command")
++            assert d1["should_continue"] is True
++            assert mgr.state.consecutive_stagnant_turns == 0
++
++            d2 = mgr.evaluate_after_turn("trying the same command")
++            assert d2["should_continue"] is True
++            assert mgr.state.consecutive_stagnant_turns == 1
++
++            d3 = mgr.evaluate_after_turn("trying the same command")
++            assert d3["should_continue"] is True
++            assert mgr.state.consecutive_stagnant_turns == 2
++
++            d4 = mgr.evaluate_after_turn("trying the same command")
++            assert d4["should_continue"] is False
++            assert d4["status"] == "paused"
++            assert mgr.state.consecutive_stagnant_turns == 3
++
++        mgr.resume()
++        assert mgr.state.consecutive_stagnant_turns == 0
++        assert mgr.state.consecutive_interrupted_turns == 0
++        assert mgr.state.last_response_fingerprint is None
++
++    def test_pauses_after_consecutive_guardrail_halts(self, hermes_home):
++        from hermes_cli import goals
++        from hermes_cli.goals import GoalManager
++
++        mgr = GoalManager(session_id="stagnant-guard-sid", default_max_turns=20)
++        mgr.set("ship injector")
++
++        halt_msg = "I stopped retrying because I kept running terminal 4 times without making progress."
++        with patch.object(
++            goals, "judge_goal", return_value=("continue", "keep going", False, None, False)
++        ):
++            d1 = mgr.evaluate_after_turn(halt_msg)
++            assert d1["should_continue"] is True
++            assert mgr.state.consecutive_interrupted_turns == 1
++            assert "Do NOT repeat" in d1["continuation_prompt"] or "different" in d1["continuation_prompt"].lower()
++
++            d2 = mgr.evaluate_after_turn(halt_msg)
++            assert d2["should_continue"] is False
++            assert d2["status"] == "paused"
++            assert mgr.state.consecutive_interrupted_turns == 2
++
++    def test_guardrail_halt_continues_even_if_judge_says_blocked_on_first_turn(self, hermes_home):
++        from hermes_cli import goals
++        from hermes_cli.goals import GoalManager
++
++        mgr = GoalManager(session_id="stagnant-guard-blocked-sid", default_max_turns=20)
++        mgr.set("ship injector")
++
++        halt_msg = (
++            "I stopped retrying because I kept running terminal 4 times without making progress. "
++            "Tell me how you'd like to proceed, or send `continue` and I'll try a different approach."
++        )
++        with patch.object(
++            goals, "judge_goal", return_value=("blocked", "asking for user direction", False, None, False)
++        ):
++            d1 = mgr.evaluate_after_turn(halt_msg)
++            assert d1["should_continue"] is True
++            assert mgr.state.consecutive_interrupted_turns == 1
++            assert "Do NOT repeat" in d1["continuation_prompt"]
++
++            # A second consecutive guardrail halt pauses instead of looping forever.
++            d2 = mgr.evaluate_after_turn(halt_msg)
++            assert d2["should_continue"] is False
++            assert d2["status"] == "paused"
++            assert mgr.state.consecutive_interrupted_turns == 2
++
++
