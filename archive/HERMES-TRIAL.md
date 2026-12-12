@@ -155,6 +155,27 @@ Every failure under the agent run was the model looping on `todo_list` or
 "no tool" line and the Tool Search change were reverted. The tool-free request
 became the default, with the agent run kept as a fallback for fast errors.
 
+## `/goal` judge on `model.default` instead of the live preset (2026-12-11)
+
+On an `uncensored-4-agent` session (`hermes -m`), `agent.log` showed the
+goal-supervisor's review on the live preset but Hermes' own goal judge on
+`qwen3.8-27b-agent`, the config's `model.default`
+(`Auxiliary goal_judge: using llama (qwen3.8-27b-agent)`). Each verdict
+loaded that preset, and the next worker call reloaded `uncensored-4-agent`
+and re-read ~244k tokens of history with a cold cache: 687.6 s for one call,
+against 5–20 s for the warm calls around it. The earlier 290 s and 505 s
+stalls (13:26Z, 14:15Z) were the same swap.
+
+Cause: `set_runtime_main()` stores the live runtime in a ContextVar bound in
+the agent's turn thread. The supervisor's `post_llm_call` hook runs inside
+that turn; the CLI and TUI goal loops call the judge afterwards, outside it,
+so `auxiliary.goal_judge` (provider `llama`, no model) fell through to
+config. No config setting fixes it without pinning one preset, so it is a
+source patch:
+[`patches/goal-judge-live-model.patch`](../scripts/llm/hermes/patches/goal-judge-live-model.patch).
+Checked by resolving the aux model with and without the scope (config default
+outside, `uncensored-4-agent` inside, default again after).
+
 ## goal-supervisor: escalate a focus nobody replaces (2026-12-11)
 
 A `/goal` session repeated the same verification task for six turns. The

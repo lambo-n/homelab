@@ -21,6 +21,11 @@
 #            goal-supervisor.yaml, which enables it
 # Each keeps its own memory, sessions and skills.
 #
+# patches/*.patch are local fixes to the pinned release's source, applied to
+# $HERMES_HOME/hermes-agent on every run (--config-only too, since a reinstall
+# replaces the source). One already applied is skipped; one that fails to
+# apply stops the script, so re-check them when VERSION changes.
+#
 # REA's paths, each overridable from the environment: the rea script
 # (`command -v rea`, else ~/.npm-global/bin/rea), GHIDRA_INSTALL_DIR
 # (/opt/ghidra), REA_JAVA_HOME (/usr/lib/jvm/java-25-openjdk: Ghidra 12.2
@@ -56,6 +61,16 @@ if [[ ${1:-} != --config-only ]]; then
   bash "$tmp/install.sh" --branch "$VERSION" --skip-setup --skip-browser \
     --skip-computer-use --non-interactive </dev/null
 fi
+
+for patch in "$HERE"/patches/*.patch; do
+  [[ -e $patch ]] || continue
+  if git -C "$HERMES_HOME/hermes-agent" apply -R --check "$patch" 2>/dev/null; then
+    echo "$(basename "$patch") already applied"
+  else
+    git -C "$HERMES_HOME/hermes-agent" apply "$patch"
+    echo "$(basename "$patch") applied to $HERMES_HOME/hermes-agent"
+  fi
+done
 
 # config.yaml, SOUL.md (or the one given) and the humanizer skill into one
 # profile's home.

@@ -1,0 +1,56 @@
+Hermes Agent v2026.9.24: auxiliary.background_review.compression_enabled.
+
+The background review's fork re-enables context compression once it has
+detached from the parent session. Setting this key to false keeps compression
+off in the fork. It defaults to true, which is stock behaviour.
+config.yaml keeps the background review itself off, so the key isn't set.
+
+Applied by ../install.sh (git apply in ~/.hermes/hermes-agent).
+
+diff --git a/agent/background_review.py b/agent/background_review.py
+index f346767..c760b1f 100644
+--- a/agent/background_review.py
++++ b/agent/background_review.py
+@@ -863,14 +863,19 @@ def _warn_ignored_reasoning_effort(agent: Any, task_cfg: Optional[Dict[str, Any]
+     logger.warning("%s", message)
+ 
+ 
+-def _detach_fork_compression(review_agent: Any) -> None:
++def _detach_fork_compression(review_agent: Any, task_cfg: Optional[Dict[str, Any]] = None) -> None:
+     """Detached in-memory compaction for a fork sharing the parent's session_id. Disabling
+     compression (the old guard against compacting the parent's live session) removed the only
+     bound on the review's snapshot. Persistence is already off, so compaction can only rewrite the
+     fork's transcript — but the compressor's own SessionDB/session_id binding must be severed too,
+     or cooldown/streak counters land on the parent's row. Force in-place mode and re-enable
+-    compression ONLY after the rebind succeeded (fail-closed); gates stay deferred until the first
+-    response so request #1 is a warm cache read."""
++    compression ONLY after the rebind succeeded (fail-closed) unless
++    ``auxiliary.background_review.compression_enabled`` is false; gates stay deferred until the
++    first response so request #1 is a warm cache read."""
++    from utils import is_truthy_value
++    cfg_enabled = is_truthy_value(
++        _background_review_task_config(task_cfg).get("compression_enabled"), default=True
++    )
+     bind = getattr(getattr(review_agent, "context_compressor", None), "bind_session_state", None)
+     detached = False
+     if callable(bind):
+@@ -889,8 +894,8 @@ def _detach_fork_compression(review_agent: Any) -> None:
+                 exc_info=True,
+             )
+     review_agent.compression_in_place = True
+-    review_agent.compression_enabled = detached
+-    if detached:
++    review_agent.compression_enabled = detached and cfg_enabled
++    if review_agent.compression_enabled:
+         review_agent._review_defer_compaction_before_first_response = True
+ 
+ 
+@@ -1028,7 +1033,7 @@ def build_cache_parity_fork(
+         # rotation the review's usage was attributed to a different conversation than its parent.
+         review_agent._cached_conversation_root = agent._conversation_root_id()
+         _inherit_parent_tool_surface(review_agent, agent)
+-    _detach_fork_compression(review_agent)
++    _detach_fork_compression(review_agent, task_cfg)
+     # Compaction bounds a single request; this bounds the WHOLE review (checked in
+     # conversation_loop via _review_input_budget_exhausted).
+     review_agent._review_input_token_budget = _review_input_token_budget(task_cfg, review_agent)

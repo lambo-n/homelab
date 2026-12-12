@@ -511,16 +511,27 @@ History and the restore-test numbers:
   (`sas-vm:vm-101-disk-0` on `sas-pool`, ext4 labelled `hermes`, `nofail` in
   `/etc/fstab`), mounted at exactly that path because the venv holds absolute
   paths ([`SAS-STORAGE.md`](SAS-STORAGE.md)). **`scripts/llm/hermes/` is the
-  whole setup**: `config.yaml`, `SOUL.md`, the humanizer skill, and `install.sh`,
-  which installs the pinned release and copies them into `~/.hermes/` on any
-  Linux machine on the LAN (re-run with `--config-only` after editing any of
-  them). The config:
+  whole setup**: `config.yaml`, `SOUL.md`, the humanizer skill, `patches/`
+  (local fixes to the release's source), and `install.sh`, which installs the
+  pinned release, applies the patches and copies the rest into `~/.hermes/` on
+  any Linux machine on the LAN (re-run with `--config-only` after editing any
+  of them). A patch that fails to apply stops `install.sh`, so check them
+  when the pinned version changes. The config:
   - every side task (compression, session search, `/goal`'s judge) on
     whichever preset the session runs: each names the provider but no model,
     so it follows `-m` and `/model`, since a second model would evict the
-    first. The judge gets 300 s instead of 60 s, and compression 600 s with
-    thinking off. The background memory review is off: each one is another
-    full-context request on the single slot;
+    first. The CLI and TUI run `/goal`'s judge outside the turn that records
+    the live model, so stock v2026.9.24 sends it to `model.default`;
+    [`goal-judge-live-model.patch`](scripts/llm/hermes/patches/goal-judge-live-model.patch)
+    hands it the session's runtime. Check: on a `/goal` run with a
+    non-default preset, `~/.hermes/logs/agent.log` shows
+    `Auxiliary goal_judge: using llama (<that preset>)` after each turn, and
+    `journalctl -u llama-router | grep "loading model"` on VM 105 shows no
+    load between turns. The judge gets 300 s instead of 60 s, and
+    compression 600 s with thinking off. The background memory review is
+    off: each one is another full-context request on the single slot
+    ([`background-review-compression-toggle.patch`](scripts/llm/hermes/patches/background-review-compression-toggle.patch)
+    adds `auxiliary.background_review.compression_enabled` for when it's on);
   - each preset's window: `model.context_length` (163,840) for the default,
     `providers.llama.models.<preset>.context_length` for any other. Without
     the entry Hermes takes `heretic-3.8` as 256,000 and never compacts before
@@ -553,7 +564,25 @@ History and the restore-test numbers:
     `"modalities":{"vision":true}`;
   - `goals.max_turns: 40` turns per `/goal`, and `agent.max_turns: 100` tool
     calls per turn, with `tool_loop_guardrails` stopping a turn after 4
-    identical failures or 6 failures of one tool;
+    identical failures or 6 failures of one tool. A successful call repeated
+    with the same arguments and result is refused unrun after its third time
+    and stops the turn at the sixth
+    ([`tool-loop-runaway-halt.patch`](scripts/llm/hermes/patches/tool-loop-runaway-halt.patch));
+    pollers are exempt;
+  - a `/goal` that stalls pauses rather than spending its turns
+    ([`goal-stagnation-pause.patch`](scripts/llm/hermes/patches/goal-stagnation-pause.patch)):
+    after 2 turns in a row that end empty, `[response interrupted]` or
+    halted by the guardrail, or 3 that stall or repeat the previous reply
+    word for word. Each continuation prompt carries the turn count and the
+    judge's last reason, plus a don't-repeat warning after a stalled turn;
+    `/goal resume` resets the counters;
+  - the notices that close a failed turn ("Your request was not
+    processed…") stay out of requests
+    ([`failed-turn-notice-off-wire.patch`](scripts/llm/hermes/patches/failed-turn-notice-off-wire.patch)).
+    Stock v2026.9.24 sends them to the model as its own replies, and after a
+    run of failed `/goal` continuations it starts every continuation with
+    the notice. Check: once a turn has failed, the replies to later
+    `[Continuing toward your standing goal]` prompts don't start with it;
   - `verify_on_stop: false`: its nudges withheld replies and injected
     "[response interrupted]" markers mid-run;
   - `AGENTS.md` and the other instruction files write-protected
