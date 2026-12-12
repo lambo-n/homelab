@@ -1,0 +1,102 @@
+Hermes Agent v2026.9.24: keep failed-turn notices off the wire.
+
+The "Your request was not processed..." / "This turn did not complete..."
+rows that close a failed turn are meant to be display-only, but
+build_api_messages only stripped the display_kind field, not the row, so the
+model saw them as its own replies. After a burst of failed goal
+continuations (e.g. a mistyped -m model name -> 400 on every auto-continue)
+the history holds several "[Continuing toward your standing goal]" ->
+notice pairs, and the model learns to open every goal continuation with the
+notice. build_api_messages now drops bare notice rows and strips a leading
+notice from assistant rows that carry tool calls (the model's copies).
+Durable history is untouched. Tests in
+tests/agent/test_failed_turn_notice_wire.py.
+
+Applied by ../install.sh (git apply in ~/.hermes/hermes-agent).
+
+diff --git a/agent/turn_context.py b/agent/turn_context.py
+index 113527c..63d2dda 100644
+--- a/agent/turn_context.py
++++ b/agent/turn_context.py
+@@ -23,6 +23,7 @@ from agent.memory_manager import build_memory_context_block
+ from agent.memory_provider import is_trivial_prompt
+ from agent.message_content import flatten_message_text
+ from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, stamp_message_timestamp
++from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE
+ from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+ from agent.image_token_cost import bind_image_token_cost
+ from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
+@@ -1180,6 +1181,21 @@ def _sanitize_model_for(agent: Any, moa_config: Any) -> Any:
+     return _sanitize_model
+ 
+ 
++def _failed_turn_notice_rest(msg: Any) -> Optional[str]:
++    """None unless ``msg`` is an assistant row that is (or opens with) a failed-turn
++    notice; else the text after the notice (``""`` for a bare notice row)."""
++    if not isinstance(msg, dict) or msg.get("role") != "assistant":
++        return None
++    content = msg.get("content")
++    text = content.strip() if isinstance(content, str) else ""
++    if msg.get("display_kind") == FAILED_TURN_DISPLAY_KIND and not msg.get("tool_calls"):
++        return ""
++    for notice in (FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE):
++        if text.startswith(notice):
++            return text[len(notice):].lstrip()
++    return None
++
++
+ def build_api_messages(
+     agent: Any, messages: List[Dict[str, Any]], *, current_turn_user_idx: Any,
+     ext_prefetch_cache: Any, plugin_user_context: Any, moa_config: Any, active_system_prompt: Any,
+@@ -1216,6 +1232,13 @@ def build_api_messages(
+ 
+     api_messages = []
+     for idx, msg in enumerate(canonical_messages):
++        # Failed-turn boundary rows are display-only. Sent to the model, a burst of them
++        # after "[Continuing toward your standing goal]" teaches it to open every goal
++        # continuation with the notice; strip the row, or the notice text from a model
++        # reply that copied it.
++        notice_rest = _failed_turn_notice_rest(msg)
++        if notice_rest is not None and not msg.get("tool_calls") and not notice_rest:
++            continue
+         # Structural clone, NOT msg.copy(): in-place transforms below must not reach
+         # persisted history via nested containers; see _clone_message_for_send.
+         api_msg = _clone_message_for_send(msg)
+@@ -1250,6 +1273,8 @@ def build_api_messages(
+             # prefix stays byte-stable. User rows carry the injection sidecar; user
+             # and assistant rows may carry a sanitize-divergence sidecar.
+             api_msg["content"] = _api_content
++        if notice_rest is not None:
++            api_msg["content"] = notice_rest
+ 
+         # Pass reasoning back to the API for ALL assistant messages so multi-turn
+         # reasoning context is preserved.
+diff --git a/tests/agent/test_failed_turn_notice_wire.py b/tests/agent/test_failed_turn_notice_wire.py
+new file mode 100644
+index 0000000..757a14a
+--- /dev/null
++++ b/tests/agent/test_failed_turn_notice_wire.py
+@@ -0,0 +1,23 @@
++"""Failed-turn notices are display-only and must never reach the provider."""
++
++from agent.turn_context import _failed_turn_notice_rest
++from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE
++
++
++def test_typed_notice_row_is_dropped():
++    msg = {"role": "assistant", "content": FAILED_TURN_NOTICE, "display_kind": FAILED_TURN_DISPLAY_KIND}
++    assert _failed_turn_notice_rest(msg) == ""
++
++
++def test_untyped_notice_row_is_dropped():
++    assert _failed_turn_notice_rest({"role": "assistant", "content": PARTIAL_FAILED_TURN_NOTICE}) == ""
++
++
++def test_copied_notice_is_stripped_from_tool_call_reply():
++    msg = {"role": "assistant", "content": FAILED_TURN_NOTICE + "\n\nChecking state:", "tool_calls": [{"id": "x"}]}
++    assert _failed_turn_notice_rest(msg) == "Checking state:"
++
++
++def test_ordinary_rows_untouched():
++    assert _failed_turn_notice_rest({"role": "assistant", "content": "Done."}) is None
++    assert _failed_turn_notice_rest({"role": "user", "content": FAILED_TURN_NOTICE}) is None
