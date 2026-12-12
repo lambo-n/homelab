@@ -9,7 +9,7 @@
 # Renovate run to rebase it. One untouched line between pins merges cleanly.
 
 [tools]
-kubectl = "1.35.11"
+kubectl = "1.35.12"
 
 flux2 = "2.10.1"
 
