@@ -562,7 +562,7 @@ History and the restore-test numbers:
     Qwen 4 presets the tool returns an error. Check with
     `/props?model=qwen3.8-27b-agent` (with the API key):
     `"modalities":{"vision":true}`;
-  - `goals.max_turns: 40` turns per `/goal`, and `agent.max_turns: 100` tool
+  - `goals.max_turns: 20` turns per `/goal`, and `agent.max_turns: 200` tool
     calls per turn, with `tool_loop_guardrails` stopping a turn after 4
     identical failures or 6 failures of one tool. A successful call repeated
     with the same arguments and result is refused unrun after its third time
@@ -632,7 +632,7 @@ History and the restore-test numbers:
 
   **REA on the default profile.** Where the `rea` CLI and Ghidra exist,
   `install.sh` also merges [`rea.yaml`](scripts/llm/hermes/rea.yaml) into
-  the default profile, which otherwise has no MCP servers. It adds REA's MCP
+  the default profile. It adds REA's MCP
   server for reverse engineering with Ghidra (and JADX for APKs, where its jar
   is in `~/.hermes/cache`), with an 1,800 s tool timeout because Ghidra's
   first analysis of a large stripped binary takes well over 5 min. It also adds
@@ -642,8 +642,14 @@ History and the restore-test numbers:
   `~/.npm-global/bin/rea`), `GHIDRA_INSTALL_DIR` (`/opt/ghidra`) and
   `REA_JAVA_HOME` (`/usr/lib/jvm/java-25-openjdk`: Ghidra 12.2 needs Java 25).
 
-  Check with `hermes tools list` (`rea` where the overlay applied, otherwise
-  no MCP servers) and `roblox tools list`
+  **MK on the default profile.** Where `~/.local/bin/mk-0` exists (the
+  wrapper the MK installer writes, per machine and out of git; `MK_BIN`
+  overrides the path), `install.sh` also merges
+  [`mk.yaml`](scripts/llm/hermes/mk.yaml): MK's MCP server (`mk-0 --mcp`),
+  which runs Luau scripts in a Roblox client.
+
+  Check with `hermes tools list` (`rea` and `mk` where their overlays
+  applied, otherwise no MCP servers) and `roblox tools list`
   (`roblox-studio [include only: …]`, 16 names). The tools reach Studio only
   while Studio is open with the MCP plugin.
 
@@ -693,7 +699,11 @@ History and the restore-test numbers:
   (three times for `terminal`, more for REA status polls), cuts whole reads
   of files over 24 KB to 200-line windows, and never interrupts a REA call in
   flight. A turn that keeps re-sending a blocked call is interrupted with an
-  order to checkpoint and switch approach; the goal keeps running. A tool call
+  order to checkpoint and switch approach; the goal keeps running. The
+  interrupt starts a fresh turn with fresh counts, so the third turn in a row
+  stuck on the same call is ended the way Hermes ends a turn out of
+  iterations: the model writes a toolless summary, the supervisor reviews it,
+  and the next turn is steered with that call ruled out. A tool call
   that hits Hermes' 420 s tool deadline is interrupted the same way, with the
   plugin's call on it: a long-running process run in the foreground (a game
   client, GUI app, server or log follower, matched on each command's own

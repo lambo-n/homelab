@@ -1,0 +1,10 @@
+# Merged over config.yaml into the default profile by install.sh, only where
+# ~/.local/bin/mk-0 exists (GPU-VM.md → Consumers). That wrapper is written by
+# the MK installer, follows mk/current -> releases/<ver>, and is per machine,
+# not in git; install.sh fills in its path.
+
+mcp_servers:
+  mk:
+    command: mk-0
+    args: [--mcp]
+    enabled: true

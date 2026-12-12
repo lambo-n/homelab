@@ -8,7 +8,9 @@
 # Two profiles, both from config.yaml and SOUL.md:
 #   default  ($HERMES_HOME, `hermes`)  plus rea.yaml (REA's MCP server, for
 #            reverse engineering with Ghidra) only where the rea CLI and
-#            Ghidra exist; otherwise no MCP servers
+#            Ghidra exist, and mk.yaml (MK's MCP server, which runs Luau in
+#            a Roblox client) only where ~/.local/bin/mk-0 exists; otherwise
+#            no MCP servers
 #   roblox   (`roblox`, `hermes -p roblox`)  plus roblox.yaml (Roblox Studio's
 #            MCP server with 16 of its tools, SearXNG web search) and the
 #            roblox-studio skill; only where ~/.local/bin/roblox-studio-mcp
@@ -45,6 +47,8 @@ KEY=$HOME/.config/llama/api-key
 # Runs Roblox Studio's bundled StudioMCP.exe --stdio in Vinegar's Wine prefix
 # (the same wrapper Claude Code uses). Per machine, not in git.
 STUDIO_MCP=$HOME/.local/bin/roblox-studio-mcp
+# MK's MCP server: the wrapper the MK installer writes. Per machine, not in git.
+MK_BIN=${MK_BIN:-$HOME/.local/bin/mk-0}
 REA_BIN=${REA_BIN:-$(command -v rea || echo "$HOME/.npm-global/bin/rea")}
 GHIDRA_DIR=${GHIDRA_INSTALL_DIR:-/opt/ghidra}
 REA_JAVA_HOME=${REA_JAVA_HOME:-/usr/lib/jvm/java-25-openjdk}
@@ -100,6 +104,10 @@ from ruamel.yaml import YAML
 config, overlay, *sets = sys.argv[1:]
 yaml = YAML()
 yaml.width = 4096
+# Keep "off" quoted: Hermes reads config.yaml with PyYAML (YAML 1.1), where a
+# bare off is the boolean false. And keep config.yaml's list indentation.
+yaml.preserve_quotes = True
+yaml.indent(mapping=2, sequence=4, offset=2)
 with open(config) as f:
     base = yaml.load(f)
 with open(overlay) as f:
@@ -147,6 +155,11 @@ if [[ -x $REA_BIN && -d $GHIDRA_DIR ]] && node=$(command -v node); then
   [[ -f $JADX_JAR ]] && rea_sets+=("mcp_servers.rea.env.REA_JADX_MCP_JAR=$JADX_JAR")
   merge_overlay "$HERMES_HOME/config.yaml" "$HERE/rea.yaml" "${rea_sets[@]}"
   echo "rea.yaml merged into $HERMES_HOME (rea: $REA_BIN, Ghidra: $GHIDRA_DIR)"
+fi
+
+if [[ -x $MK_BIN ]]; then
+  merge_overlay "$HERMES_HOME/config.yaml" "$HERE/mk.yaml" "mcp_servers.mk.command=$MK_BIN"
+  echo "mk.yaml merged into $HERMES_HOME (mk: $MK_BIN)"
 fi
 
 # goal-supervisor: the plugin in the default profile, which enables it, and

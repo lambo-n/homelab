@@ -73,11 +73,18 @@ providers:
 # live main model (`-m` or `/model` included). Not `provider: main`: that
 # works at runtime but `hermes doctor` cannot resolve it.
 auxiliary:
+  # Side tasks don't get providers.llama.extra_body, so each one that needs
+  # Qwen's thinking off says so itself. Templates with thinking unset think at
+  # full effort. Not reasoning_effort: none: the uncensored-4 template rejects
+  # "none" with a 400.
+  #
   # Summaries without thinking. A 90k-token summary takes 60-90 s; 600 s
   # leaves room for a long prefill, inside compression's 1,200 s ceiling below.
   compression:
     provider: llama
-    reasoning_effort: "none"
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
     timeout: 600
   session_search:
     provider: llama
@@ -87,9 +94,17 @@ auxiliary:
     provider: llama
   # /goal's done/continue/blocked verdict after every turn, and contract
   # drafting. 60 s by default, too short for a long prefill at ~477 tok/s.
+  # Also the goal-supervisor plugin's review (same task). Thinking off, and an
+  # output cap in the body: Hermes forwards max_tokens only to a localhost
+  # llama-server, so the callers' 3000/4096 never reach this LAN one. Without
+  # both, Qwen 4 reviews looped for 11-13k tokens until the 240 s timeout.
   goal_judge:
     provider: llama
     timeout: 300
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
   title_generation:
     enabled: false
   # vision_analyze on the same preset: llama-server reads images only when
@@ -107,16 +122,26 @@ platform_toolsets:
 # /goal turn budget (default 20). Separate from agent.max_turns, which caps
 # tool calls within each single turn.
 goals:
-  max_turns: 40
+  max_turns: 20
 
 agent:
-  # Tool calls per turn: 100, so a /goal turn can explore deeper in one turn.
+  # Tool calls per turn: 200, so a /goal turn can explore deeper in one turn.
   # tool_loop_guardrails (below) stop a turn that repeats a failing call, and
   # the goal-supervisor plugin one that repeats the same successful call.
-  max_turns: 100
+  max_turns: 200
   # Off: verification_required nudges withheld replies and injected
   # "[response interrupted]" markers mid-run.
   verify_on_stop: false
+  # Global reasoning_effort defaults to "medium". The uncensored-4 GGUF's own
+  # template takes only xhigh/high/low/off, and only "off" with
+  # enable_thinking: false; anything else is a 400 on the first request.
+  reasoning_overrides:
+    uncensored-4:
+      enabled: true
+      effort: "off"
+    uncensored-4-agent:
+      enabled: true
+      effort: "off"
   # The first five are the failures the trial showed (archive/HERMES-TRIAL.md).
   coding_instructions:
     - >-

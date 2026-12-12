@@ -22,6 +22,10 @@ Per project, beside MEMORY.md and goal.md in the work agent's cwd (both optional
 Fail-open: any error, timeout or unparseable reply means "continue" (the stock judge runs as usual).
 The focus then stays as it was, and the judge, seeing one turn, can't tell the agent is repeating it, so
 MAX_CONSECUTIVE_FAILOPEN reviews in a row that time out, error or act too late escalate.
+
+Tool-call guard (pre_tool_call): identical calls past a per-turn limit are blocked; re-sending a blocked call
+interrupts the turn with a nudge, and the FORCE_END_AFTER_INTERRUPTS-th such interrupt in a row for the same call
+ends the turn with Hermes' max-iterations summary instead, so the supervisor reviews it and steers away from the call.
 Relies on Hermes internals (cli._pending_input, cli._get_goal_manager) of the pinned Hermes version.
 """
 from __future__ import annotations
@@ -239,11 +243,17 @@ def _clip(s, n: int) -> str:
     return s if len(s) <= n else s[: n // 2] + f"\n…[{len(s) - n} chars cut]…\n" + s[-n // 2:]
 
 
+# Hermes' toolless summary request at the end of a turn out of iterations (a forced end, see _force_end_turn); it is
+# a user-role message, but the turn's tool calls before it still belong to the turn.
+_SUMMARY_REQUEST_PREFIX = "You've reached the maximum number of tool-calling iterations"
+
+
 def _turn_trace(history: list, limit: int = 9000) -> str:
     """Tool calls and results since the last real user message."""
     start = 0
     for i in range(len(history) - 1, -1, -1):
-        if (history[i] or {}).get("role") == "user":
+        m = history[i] or {}
+        if m.get("role") == "user" and not str(m.get("content") or "").startswith(_SUMMARY_REQUEST_PREFIX):
             start = i + 1
             break
     out = []
@@ -285,8 +295,21 @@ def _focus_status(f: dict | None) -> str:
     return s
 
 
+def _forced_end_block(forced: dict | None) -> str:
+    if not forced:
+        return ""
+    return (f"""
+## This turn was FORCE-ENDED by the tool-call guard
+The agent kept re-sending this blocked call after {forced['interrupts']} interrupts in a row told it to change approach:
+  {forced['tool']}({forced['args']})
+The guard ended the turn, and the final reply below is the summary Hermes asked for. Do not let the next turn run this
+call again: set a focus that takes a different approach or the next step of the plan, and name the call as ruled out
+in your message.
+""")
+
+
 def _build_prompt(state, user_message: str, response: str, history: list, cwd: Path, mem_changed: bool | None = None,
-                  focus: dict | None = None) -> str:
+                  focus: dict | None = None, forced: dict | None = None) -> str:
     recent = "\n".join(f"- {r}" for r in _state["recent"][-5:]) or "- (none yet)"
     prompt = f"""You are reviewing ONE finished turn of the work agent's /goal run. Reply with ONLY the JSON object described in your instructions.
 
@@ -305,7 +328,7 @@ Consecutive steers so far: {_state['consecutive_steers']} (more than {MAX_CONSEC
 
 ## Tool calls this turn
 {_turn_trace(history)}
-
+{_forced_end_block(forced)}
 ## Work agent's final reply this turn
 {_clip(response or '', 7000)}
 
@@ -602,6 +625,7 @@ def _large_read_clamp(args: dict) -> int | None:
 
 
 BLOCKS_BEFORE_INTERRUPT = 2       # re-sent blocked calls before the turn is interrupted and the goal paused
+FORCE_END_AFTER_INTERRUPTS = 3    # stuck-call interrupts in a row for the same call before the turn is force-ended
 
 
 def _interrupt_turn(ctx, msg: str, log_entry: dict, say: str) -> None:
@@ -626,9 +650,21 @@ def _interrupt_turn(ctx, msg: str, log_entry: dict, say: str) -> None:
     _say(say)
 
 
-def _interrupt_stuck_turn(ctx, tool_name: str, a: dict) -> None:
+def _interrupt_stuck_turn(ctx, key: str, tool_name: str, a: dict) -> None:
     """The model kept re-sending a call the guard already blocked: interrupt so it checkpoints to MEMORY.md
-    and switches approach, then the goal loop continues on its own."""
+    and switches approach, then the goal loop continues on its own. The interrupt starts a fresh turn, which
+    resets the per-turn counts, so a model that ignores it re-runs the same call turn after turn (40 interrupts
+    in an hour, 2026-12-12). The FORCE_END_AFTER_INTERRUPTS-th interrupt in a row for the same call ends the
+    turn with a summary instead (_force_end_turn)."""
+    if _turn.get("interrupted") or _turn.get("stuck_counted"):
+        return   # one count per turn (a deferred interrupt is re-attempted on every later block)
+    _turn["stuck_counted"] = True
+    with _lock:
+        s = _state.get("stuck_streak") or {}
+        n = s.get("n", 0) + 1 if s.get("key") == key else 1
+        _state["stuck_streak"] = {"key": key, "n": n}
+    if n >= FORCE_END_AFTER_INTERRUPTS and _force_end_turn(ctx, tool_name, a, n):
+        return
     what = f"{tool_name}({_clip(json.dumps(a), 200)})"
     msg = ("[Supervisor] You have re-sent the same tool call several times with nothing changing in between: "
            f"{what}. Repeating it will not return anything new. First, checkpoint to MEMORY.md (and goal.md if the "
@@ -637,6 +673,31 @@ def _interrupt_stuck_turn(ctx, tool_name: str, a: dict) -> None:
            "step in your plan. The goal is still running; you do not need to wait for the user.")
     _interrupt_turn(ctx, msg, {"guard": "interrupt", "tool": tool_name, "args": _clip(json.dumps(a), 300)},
                     "↪ Supervisor: agent repeated a blocked call; nudged it to checkpoint and switch approach (goal still running).")
+
+
+def _force_end_turn(ctx, tool_name: str, a: dict, n: int) -> bool:
+    """End the turn the way Hermes ends one that runs out of iterations: use up this turn's iteration budget
+    (Hermes makes a new one each turn), so the loop stops after the current tool batch and the finalizer asks
+    the model for a toolless summary of what it found. That summary is the turn's reply: post_llm_call then
+    runs a supervisor review with the forced end in its prompt and steers the next turn away from the call.
+    No interrupt is injected. False (caller falls back to the interrupt) if the agent can't be reached."""
+    agent = getattr(getattr(getattr(ctx, "_manager", None), "_cli_ref", None), "agent", None)
+    budget = getattr(agent, "iteration_budget", None)
+    try:
+        with budget._lock:
+            budget._used = budget.max_total
+    except Exception:
+        logger.warning("goal-supervisor: could not exhaust the iteration budget; interrupting instead", exc_info=True)
+        return False
+    _turn["interrupted"] = True   # block the rest of this tool batch
+    args = _clip(json.dumps(a), 300)
+    with _lock:
+        _state["forced_end"] = {"tool": tool_name, "args": args, "interrupts": n - 1}
+        _state["stuck_streak"] = None
+    _log({"guard": "force_end", "tool": tool_name, "args": args, "interrupts": n})
+    _say(f"⏹  Supervisor: agent got stuck on the same {tool_name} call {n} turns in a row (ignored {n - 1} "
+         "interrupts); ending the turn with a summary, then reviewing it (goal still running).")
+    return True
 
 
 # ---------------------------------------------------------------- tool timeout (post_tool_call)
@@ -774,7 +835,7 @@ def _blocked(ctx, key: str, tool_name: str, a: dict, message: str) -> dict:
     blocks = _turn.setdefault("blocks", {})
     blocks[key] = blocks.get(key, 0) + 1
     if blocks[key] > BLOCKS_BEFORE_INTERRUPT:
-        _interrupt_stuck_turn(ctx, tool_name, a)
+        _interrupt_stuck_turn(ctx, key, tool_name, a)
     return {"action": "block", "message": message}
 
 
@@ -816,6 +877,7 @@ def _make_turn_start(ctx):
         _turn["blocks"] = {}
         _turn["alias"] = {}
         _turn["interrupted"] = False
+        _turn["stuck_counted"] = False
         _turn["rea_inflight"] = set()
         _turn["deferred_interrupt"] = None
         _state["mem_hash_at_turn_start"] = _memory_hash()
@@ -878,9 +940,13 @@ def _make_hook(ctx):
         elif mem_changed:
             _state["turns_without_memory"] = 0
 
+        with _lock:   # a turn that ended with a reply breaks an interrupt streak
+            forced = _state.pop("forced_end", None)
+            _state["stuck_streak"] = None
+
         _say("👁  Supervisor reviewing this turn…")
         try:
-            prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed, focus)
+            prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed, focus, forced)
             result = _run_supervisor(prompt, cwd, model)
         except subprocess.TimeoutExpired:
             _say("   Supervisor timed out; leaving it to the goal judge.")
@@ -902,6 +968,19 @@ def _make_hook(ctx):
             elif (not had_tools and _state["consecutive_steers"] >= MAX_CONSECUTIVE_STEERS - 1) or _state["total_steers"] >= MAX_STEERS_PER_GOAL:
                 override, decision = "guardrail: agent stalled (no tool calls) across repeated steers", "escalate"
                 message = f"The agent has stalled without making tool calls across several steers. Last proposed steer:\n> {message}\nReason: {reason}"
+
+        # Forced end (deterministic): the agent ignored the in-turn interrupts, so the next turn's message names the
+        # call as ruled out whatever the review decided; an escalation pauses the goal anyway.
+        if forced and decision in ("continue", "steer"):
+            ban = (f"Your last turn was ended because you kept re-running {forced['tool']}({forced['args']}) after "
+                   f"{forced['interrupts']} interrupts told you to stop. That call is ruled out: do NOT run it again, "
+                   "or a variant that only reformats it. Its result is already in your context; use it, then take a "
+                   "different approach or the next step of the plan.")
+            if decision == "continue":
+                decision, message = "steer", ban
+                reason = f"{reason} | turn force-ended on a repeated call"
+            else:
+                message = ban + "\n\nThen: " + message
 
         # MEMORY.md enforcement (deterministic): a working turn that left MEMORY.md untouched always gets an
         # explicit update order; ignoring it MEMORY_NUDGE_LIMIT times in a row escalates.
@@ -961,7 +1040,7 @@ def _make_hook(ctx):
         _log(base | {"decision": decision, "reason": reason, "message": message, "override": override,
                      "parse_failed": result.get("_parse_failed", False), "exit": result.get("_exit"),
                      "memory_changed": mem_changed, "turns_without_memory": _state["turns_without_memory"],
-                     "goal_adjust": adjust, "focus": _clip(new_task, 300) or None,
+                     "goal_adjust": adjust, "focus": _clip(new_task, 300) or None, "forced_end": bool(forced),
                      "secs": round(time.monotonic() - t0, 1)})
         with _lock:
             _state["recent"].append(f"turn {state.turns_used}: {decision} — {_clip(reason, 200)}")
