@@ -651,7 +651,9 @@ History and the restore-test numbers:
   Keep `/goal` itself the broad end goal, with the plan in `goal.md`: the
   judge marks the goal done against its text, and the supervisor cannot widen
   it. After a failed or stalled turn, or four turns on one focus, the
-  supervisor is told to make the next task smaller. A focus that touches a
+  supervisor is told to make the next task smaller; six turns on one focus
+  escalate, because the judge sees one turn at a time and keeps saying
+  `continue` while the agent repeats the task. A focus that touches a
   reserved topic or the goal's scope escalates instead; `/supervisor status`
   and `~/.hermes/goal-supervisor/focus.json` show the current one.
 
@@ -670,8 +672,10 @@ History and the restore-test numbers:
   separate calls; anything else may be hanging and is to be diagnosed, not
   re-run. Either way the agent records the lesson in `MEMORY.md` first. A
   working turn that leaves `MEMORY.md` untouched gets an order to
-  update it, and repeatedly ignored orders escalate. An error or a timeout
-  (240 s) counts as `continue`. A project can add its own reserved topics in
+  update it, and repeatedly ignored orders escalate. An error, a timeout
+  (240 s) or a review that finishes too late to act counts as `continue` and
+  leaves the focus as it was; three in a row escalate, since the agent would
+  otherwise repeat that focus with nobody replacing it. A project can add its own reserved topics in
   `goal-supervisor.json` and standing decisions in `goal-supervisor.md`,
   both beside `goal.md`. The plugin reaches into Hermes internals
   (`cli._pending_input`, the goal manager), so check it after any Hermes
@@ -681,7 +685,7 @@ History and the restore-test numbers:
   | Check | Healthy |
   |---|---|
   | `hermes plugins list` | `goal-supervisor` `enabled`, source `user` |
-  | `/supervisor status` inside `hermes` | `Goal supervisor: ON (profile 'supervisor', timeout 240s)` |
+  | `/supervisor status` inside `hermes` | `Goal supervisor: ON (profile 'supervisor', timeout 240s)`, and `Reviews failed open in a row: 0 (escalates at 3)` after a finished review |
 
   > ⚠️ **The "ask, don't guess" rules hold only where someone can answer.**
   > With no user (`hermes chat -q`, cron), `clarify` returns "not available"

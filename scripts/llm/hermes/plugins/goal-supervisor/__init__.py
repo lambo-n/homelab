@@ -12,13 +12,16 @@ Flow (classic CLI only; the TUI has no _cli_ref):
 
 Guardrail (deterministic, on top of the supervisor's own instructions): a steer that touches a topic
 reserved for the user is converted to an escalation, as is a steer that answers a work-agent question
-about such a topic. Repeated steers also escalate (no loops).
+about such a topic. Repeated steers also escalate (no loops), as does one turn focus kept for
+FOCUS_ESCALATE_TURNS turns.
 
 Per project, beside MEMORY.md and goal.md in the work agent's cwd (both optional):
   goal-supervisor.json  {"reserved": [["<regex>", "<why>"], ...]}: more topics only the user decides
   goal-supervisor.md    standing decisions and extra escalation rules, put into every review prompt
 
 Fail-open: any error, timeout or unparseable reply means "continue" (the stock judge runs as usual).
+The focus then stays as it was, and the judge, seeing one turn, can't tell the agent is repeating it, so
+MAX_CONSECUTIVE_FAILOPEN reviews in a row that time out, error or act too late escalate.
 Relies on Hermes internals (cli._pending_input, cli._get_goal_manager) of the pinned Hermes version.
 """
 from __future__ import annotations
@@ -45,6 +48,7 @@ SUPERVISOR_TIMEOUT = int(os.environ.get("GOAL_SUPERVISOR_TIMEOUT", "240"))   # <
 ACT_DEADLINE = SUPERVISOR_TIMEOUT + 30          # never act after the hook worker may have been abandoned
 MAX_CONSECUTIVE_STEERS = 3
 MAX_STEERS_PER_GOAL = 40   # absolute backstop; only stalls now count toward the consecutive loop guard
+MAX_CONSECUTIVE_FAILOPEN = 3   # reviews in a row that time out, error or act too late before escalating
 PROMPT_CAP = 90_000                             # stays under the 128 KiB single-argv limit
 
 # ---------------------------------------------------------------- guardrail patterns
@@ -114,12 +118,13 @@ def _reserved_question_in(response: str) -> str | None:
 # ---------------------------------------------------------------- state
 _lock = threading.Lock()
 _state: dict = {"goal_key": None, "consecutive_steers": 0, "total_steers": 0, "recent": [],
-                "mem_hash_at_turn_start": None, "turns_without_memory": 0,
+                "mem_hash_at_turn_start": None, "turns_without_memory": 0, "consecutive_failopen": 0,
                 "focus": None,   # {"goal_key", "task", "check", "adjust", "turns", "set_at"}: see _turn_focus_block
                 "reviewed": set()}   # goal keys the supervisor has reviewed at least once (this process)
 
 FOCUS_FILE = STATE_DIR / "focus.json"
 FOCUS_MAX_TURNS = 4   # turns on one unchanged focus before the review record flags it as too big
+FOCUS_ESCALATE_TURNS = FOCUS_MAX_TURNS + 2   # turns on one unchanged focus before it escalates
 
 
 def _goal_key(session_id, goal) -> str:
@@ -416,6 +421,25 @@ def _escalate(cli, mgr, why: str, question: str) -> None:
     if question.strip():
         _say(f"   Question for you: {_clip(question.strip(), 600)}")
     _say("   Answer the agent, then /goal resume.  (log: ~/.hermes/goal-supervisor/escalations.md)")
+
+
+def _fail_open(cli, mgr, base: dict, reason: str, **extra) -> None:
+    """Record a review that failed open (timeout, error, acted too late): the stock judge decides the turn and the
+    focus stays as it was. MAX_CONSECUTIVE_FAILOPEN in a row escalate. Pausing is safe even past ACT_DEADLINE: it
+    can only stop the loop, never steer the wrong turn."""
+    with _lock:
+        _state["consecutive_failopen"] += 1
+        n = _state["consecutive_failopen"]
+        escalate = n >= MAX_CONSECUTIVE_FAILOPEN
+        if escalate:
+            _state["consecutive_failopen"] = 0
+    _log(base | {"decision": "escalate" if escalate else "continue", "reason": reason,
+                 "consecutive_failopen": n, **extra})
+    if escalate:
+        _escalate(cli, mgr, f"supervisor failed open {n} reviews in a row",
+                  f"The last {n} supervisor reviews didn't finish (latest: {reason}), so the turn focus was never "
+                  "replaced and the agent is likely repeating the same task. Check the supervisor model's speed, or "
+                  "raise GOAL_SUPERVISOR_TIMEOUT (keep it under plugins.hook_callback_timeout), then /goal resume.")
 
 
 def _steer(cli, text: str) -> bool:
@@ -838,7 +862,8 @@ def _make_hook(ctx):
         goal_key = _goal_key(session_id, state.goal)
         with _lock:
             if _state["goal_key"] != goal_key:
-                _state.update(goal_key=goal_key, consecutive_steers=0, total_steers=0, recent=[])
+                _state.update(goal_key=goal_key, consecutive_steers=0, total_steers=0, recent=[],
+                              consecutive_failopen=0)
         focus = _current_focus(goal_key)
         _state["reviewed"].add(goal_key)   # turn 1 is over: later turns get the supervisor's focus, not the brief
         cwd = Path(os.environ.get("TERMINAL_CWD") or os.getcwd())
@@ -858,11 +883,11 @@ def _make_hook(ctx):
             prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed, focus)
             result = _run_supervisor(prompt, cwd, model)
         except subprocess.TimeoutExpired:
-            _log(base | {"decision": "continue", "reason": f"supervisor timed out after {SUPERVISOR_TIMEOUT}s (fail-open)"})
             _say("   Supervisor timed out; leaving it to the goal judge.")
+            _fail_open(cli, mgr, base, f"supervisor timed out after {SUPERVISOR_TIMEOUT}s (fail-open)")
             return
         except Exception as exc:
-            _log(base | {"decision": "continue", "reason": f"supervisor error (fail-open): {exc}"})
+            _fail_open(cli, mgr, base, f"supervisor error (fail-open): {exc}")
             return
 
         decision, reason, message = result["decision"], result["reason"], result["message"]
@@ -915,12 +940,23 @@ def _make_hook(ctx):
                 override, decision = f"guardrail: focus touches {why}", "escalate"
                 message = (f"The supervisor wanted the next turn's task to be:\n> {new_task}\n\n"
                            f"but this touches a decision reserved for you ({why}). Reason: {reason}")
+        # A focus kept past FOCUS_MAX_TURNS is flagged to the supervisor in its review prompt; one kept for
+        # FOCUS_ESCALATE_TURNS escalates. The judge sees one turn and keeps saying continue while the agent repeats it.
+        stuck_turns = focus.get("turns", 0) + 1 if focus is not None else 0
+        focus_stuck = (decision != "escalate" and stuck_turns >= FOCUS_ESCALATE_TURNS
+                       and (not new_task or new_task.lower() == focus["task"].lower()))
+        if focus_stuck:
+            override, decision = f"guardrail: one turn focus ran {stuck_turns} turns without being replaced", "escalate"
+            message = (f"The supervisor has kept the same turn focus for {stuck_turns} turns:\n> "
+                       f"{_clip(focus['task'], 500)}\n\nThe agent is probably repeating it. Last review: {reason}")
         if decision == "escalate":
             new_task = ""
 
         if time.monotonic() - t0 > ACT_DEADLINE:
-            _log(base | {"decision": "continue", "reason": "acted too late (fail-open)", "proposed": decision})
+            _fail_open(cli, mgr, base, "acted too late (fail-open)", proposed=decision)
             return
+        if not result.get("_parse_failed"):
+            _state["consecutive_failopen"] = 0   # a finished review: the focus is being managed again
 
         _log(base | {"decision": decision, "reason": reason, "message": message, "override": override,
                      "parse_failed": result.get("_parse_failed", False), "exit": result.get("_exit"),
@@ -965,6 +1001,8 @@ def _make_hook(ctx):
                 _say(f"↪ Supervisor steering: {_clip(message, 400)}")
         else:
             _escalate(cli, mgr, override or reason or "supervisor asked for user input", message or reason)
+            if focus_stuck:
+                _save_focus({**focus, "turns": 0})   # /goal resume starts a fresh count, not an instant re-escalation
             if memory_only_after_escalation and _steer(cli, _memory_order(result.get("memory", ""), only=True)
                                                        + "\nAlso add the open question under 'Questions for the user'."):
                 _say("   Queued one MEMORY.md-only turn so the state is recorded before you answer.")
@@ -987,6 +1025,7 @@ def _make_command():
         return (f"Goal supervisor: {status} (profile '{SUPERVISOR_PROFILE}', timeout {SUPERVISOR_TIMEOUT}s)\n"
                 f"Steers: {_state['consecutive_steers']} consecutive, {_state['total_steers']} this goal\n"
                 f"Working turns without a MEMORY.md update: {_state['turns_without_memory']}\n"
+                f"Reviews failed open in a row: {_state['consecutive_failopen']} (escalates at {MAX_CONSECUTIVE_FAILOPEN})\n"
                 f"Turn focus: {_clip(_state['focus']['task'], 300) + ' (turns: ' + str(_state['focus'].get('turns', 0)) + ')' if _state.get('focus') else '(none)'}\n"
                 f"{recent}\nLog: {LOG_FILE}\nEscalations: {ESCALATIONS_FILE}\nUsage: /supervisor [on|off|status]")
     return handle
