@@ -576,6 +576,13 @@ History and the restore-test numbers:
     word for word. Each continuation prompt carries the turn count and the
     judge's last reason, plus a don't-repeat warning after a stalled turn;
     `/goal resume` resets the counters;
+  - the notices that close a failed turn ("Your request was not
+    processed…") stay out of requests
+    ([`failed-turn-notice-off-wire.patch`](scripts/llm/hermes/patches/failed-turn-notice-off-wire.patch)).
+    Stock v2026.9.24 sends them to the model as its own replies, and after a
+    run of failed `/goal` continuations it starts every continuation with
+    the notice. Check: once a turn has failed, the replies to later
+    `[Continuing toward your standing goal]` prompts don't start with it;
   - `verify_on_stop: false`: its nudges withheld replies and injected
     "[response interrupted]" markers mid-run;
   - `AGENTS.md` and the other instruction files write-protected
