@@ -124,6 +124,9 @@ _lock = threading.Lock()
 _state: dict = {"goal_key": None, "consecutive_steers": 0, "total_steers": 0, "recent": [],
                 "mem_hash_at_turn_start": None, "turns_without_memory": 0, "consecutive_failopen": 0,
                 "focus": None,   # {"goal_key", "task", "check", "adjust", "turns", "set_at"}: see _turn_focus_block
+                "memory_due": None,   # {"reason", "hash", "reads", "blocks"}: see _memory_due_block
+                "calls_since_memory": 0, "mem_hash_seen": None,
+                "banned": {},   # call key -> tool name: calls that set off a stuck interrupt, across turns
                 "reviewed": set()}   # goal keys the supervisor has reviewed at least once (this process)
 
 FOCUS_FILE = STATE_DIR / "focus.json"
@@ -531,7 +534,8 @@ MEMORY_NUDGE_LIMIT = 3   # ignored memory nudges in a row -> escalate
 
 def _memory_order(suggestion: str, only: bool = False) -> str:
     text = ("MEMORY.md was not updated this turn. A /goal run updates it after every discovery or failed "
-            f"approach and before ending a turn. FIRST update {_memory_path()}: overwrite "
+            f"approach and before ending a turn. Your FIRST tool call must be patch on {_memory_path()} (read it "
+            "once first only if its content is not in your context; don't re-read it after that): overwrite "
             "Current State (phase status + next action), add what this turn verified to Verified Findings (with how "
             "it was verified) or to Confirmed Dead Ends (with evidence), mark unverified claims as hypotheses, and "
             "append one Session Log line with a YYYY-MM-DD HH:MM timestamp.")
@@ -560,6 +564,16 @@ READ_CLAMP_LINES = 200             # window a large read with no/oversized limit
 REPEAT_LIMITS = {"terminal": 3}    # identical calls allowed per turn before blocking (default below)
 DEFAULT_REPEAT_LIMIT = 2
 MUTATING_TOOLS = {"write_file", "patch"}
+# The same terminal command with only its numbers changed (addresses, offsets, line ranges): a model that can't
+# accept an empty result re-sends it with a nudged range, which the identical-call count never sees (an objdump
+# --start-address sweep ran 18 times in one turn, 2026-12-12). Counted per turn, reset by a file edit like the
+# identical-call count.
+SHAPE_REPEAT_LIMITS = {"terminal": 6}
+_NUMBER_RE = re.compile(r"0x[0-9a-fA-F]+|\d+")
+# Hermes' compressor shortens old tool-call arguments in place with this marker. A model that copies an earlier
+# call re-sends the marker as part of the command: smart approval flags the garbled command, the prompt waits
+# for the user, and the copy never does what the original did (2026-12-12).
+COMPRESSION_MARKER = "⟪HERMES-CONTEXT-COMPRESSION"
 
 # REA (mcp__rea__*) calls can run for many minutes (Ghidra/JADX analysis), and REA's own remediation asks
 # for status polls and retries after a provider_timeout. So REA gets higher identical-call limits, and the
@@ -588,6 +602,21 @@ def _call_key(tool_name: str, args) -> str:
     except Exception:
         a = str(args)
     return f"{tool_name}:{a}"
+
+
+def _shape_key(tool_name: str, a: dict) -> str | None:
+    """Key for a call with every number masked, for tools in SHAPE_REPEAT_LIMITS; else None."""
+    if tool_name not in SHAPE_REPEAT_LIMITS:
+        return None
+    cmd = a.get("command")
+    if not isinstance(cmd, str) or not _NUMBER_RE.search(cmd):
+        return None
+    return f"shape:{tool_name}:{_NUMBER_RE.sub('#', cmd)}"
+
+
+def _is_guard_result(result) -> bool:
+    """True for this guard's own block message, which must not become a call's "last result"."""
+    return "[Supervisor guard]" in str(result or "")[:200]
 
 
 def _args_dict(args) -> dict:
@@ -666,11 +695,25 @@ def _interrupt_stuck_turn(ctx, key: str, tool_name: str, a: dict) -> None:
     if n >= FORCE_END_AFTER_INTERRUPTS and _force_end_turn(ctx, tool_name, a, n):
         return
     what = f"{tool_name}({_clip(json.dumps(a), 200)})"
+    # After these interrupts the model re-oriented instead of acting: it re-read MEMORY.md and goal.md and re-ran
+    # its old ls/objdump calls, never patching MEMORY.md (6 interrupts in a row, 2026-12-12). So the order names the
+    # exact next call and forbids the re-orientation.
+    reading_memory = tool_name == "read_file" and Path(str(a.get("path") or "")).name == "MEMORY.md"
     msg = ("[Supervisor] You have re-sent the same tool call several times with nothing changing in between: "
-           f"{what}. Repeating it will not return anything new. First, checkpoint to MEMORY.md (and goal.md if the "
-           "plan changed): Current State, what this lead found or ruled out (with evidence), and one Session Log "
-           "line. Then continue the goal with a DIFFERENT approach — a different path/pattern/tool, or the next "
-           "step in your plan. The goal is still running; you do not need to wait for the user.")
+           f"{what}. Repeating it will not return anything new.\n"
+           + ("You already have MEMORY.md's content; reading it again will not help. "
+              if reading_memory else "")
+           + f"Your NEXT tool call must be patch on {_memory_path()} (read it once first only if its content is "
+           "not in your context): update Current State, record what this lead found or ruled out under Verified "
+           "Findings or Confirmed Dead Ends (with evidence), and add one Session Log line. Update goal.md too if "
+           "the plan changed.\n"
+           "Then continue the goal with a DIFFERENT approach: a different tool, or the next hypothesis in your "
+           "plan. Do not re-run any command from before this message, do not re-read files to re-orient, and "
+           "never copy an earlier tool call's arguments (Hermes shortens old ones). The goal is still running; "
+           "you do not need to wait for the user.")
+    _state["banned"][key] = tool_name
+    if _goal_active(ctx):
+        _memory_due_set("the supervisor interrupted your last turn for re-sending a call")
     _interrupt_turn(ctx, msg, {"guard": "interrupt", "tool": tool_name, "args": _clip(json.dumps(a), 300)},
                     "↪ Supervisor: agent repeated a blocked call; nudged it to checkpoint and switch approach (goal still running).")
 
@@ -800,6 +843,89 @@ def _on_tool_timeout(ctx, tool_name: str, a: dict, duration_ms) -> None:
                     "interrupted with guidance (goal still running).")
 
 
+# ---------------------------------------------------------------- MEMORY.md checkpoint enforcement
+# A worded order did nothing: after 11 "checkpoint to MEMORY.md" interrupts the work agent re-read files and re-ran
+# old commands every time, and 652 messages held no MEMORY.md write at all (2026-12-12). So once a checkpoint is due,
+# every call except reading and patching MEMORY.md/goal.md is blocked until MEMORY.md's bytes change. It comes due
+# after a stuck-call interrupt, after a review that found MEMORY.md untouched, and after MEMORY_CHECKPOINT_CALLS tool
+# calls in a row without a change, so a 200-call turn checkpoints as it goes instead of only at its end. Only in an
+# active /goal whose cwd has a MEMORY.md.
+MEMORY_CHECKPOINT_CALLS = 40      # tool calls since MEMORY.md last changed before a checkpoint comes due
+MEMORY_DUE_READS = 3              # reads of MEMORY.md/goal.md allowed while due (a large one is read in windows)
+MEMORY_DUE_BLOCK_LIMIT = 5        # blocked calls before the block lifts for the turn; the review re-orders it
+_CHECKPOINT_FILES = ("MEMORY.md", "goal.md")
+
+
+def _goal_active(ctx) -> bool:
+    try:
+        mgr = ctx._manager._cli_ref._get_goal_manager()
+        return mgr is not None and mgr.is_active()
+    except Exception:
+        return False
+
+
+def _memory_due_set(reason: str) -> None:
+    h = _memory_hash()
+    if h is None:
+        return   # no MEMORY.md in this project: nothing to enforce
+    _state["memory_due"] = {"reason": reason, "hash": h, "reads": 0, "blocks": 0}
+    _log({"guard": "memory_due", "reason": reason})
+
+
+def _memory_due_block(tool_name: str, a: dict) -> dict | None:
+    """Block for a call made while a MEMORY.md checkpoint is due, else None. Clears the checkpoint once
+    MEMORY.md's bytes differ from when it came due (a patch, write_file or terminal edit all count; a failed or
+    no-op patch does not)."""
+    due = _state.get("memory_due")
+    if not due:
+        return None
+    h = _memory_hash()
+    if h is None or h != due["hash"]:
+        _state.update(memory_due=None, calls_since_memory=0, mem_hash_seen=h)
+        _log({"guard": "memory_due_cleared", "reason": due["reason"]})
+        return None
+    name = Path(str(a.get("path") or a.get("file_path") or "")).name
+    if tool_name in MUTATING_TOOLS and (name in _CHECKPOINT_FILES or "MEMORY.md" in str(a.get("patch") or "")):
+        return None
+    if tool_name == "read_file" and name in _CHECKPOINT_FILES and due["reads"] < MEMORY_DUE_READS:
+        due["reads"] += 1
+        return None
+    if tool_name == "todo":
+        return None
+    due["blocks"] += 1
+    if due["blocks"] > MEMORY_DUE_BLOCK_LIMIT:
+        _state.update(memory_due=None, calls_since_memory=0)
+        _log({"guard": "memory_due_lifted", "reason": due["reason"], "blocks": due["blocks"] - 1})
+        _say(f"⚠  Supervisor: agent ignored the MEMORY.md checkpoint {due['blocks'] - 1} times; lifting the block "
+             "for this turn (the turn review orders it again and escalates if it keeps being ignored).")
+        return None
+    reread = ("" if due["reads"] < MEMORY_DUE_READS else
+              f" You have read MEMORY.md/goal.md {due['reads']} times since it came due; reading is blocked now.")
+    return {"action": "block", "message": (
+        f"[Supervisor guard] Blocked: a MEMORY.md checkpoint is due ({due['reason']}), and no other tool runs "
+        f"until MEMORY.md changes. Your next call must be patch on {_memory_path()}: update Current State, add "
+        "what you verified to Verified Findings (with how) or Confirmed Dead Ends (with evidence), and one Session "
+        f"Log line. Then continue with a different approach.{reread} (Blocked {due['blocks']} of "
+        f"{MEMORY_DUE_BLOCK_LIMIT}; each ignored order is reported to the user.)")}
+
+
+def _memory_checkpoint_guard(ctx, tool_name: str, a: dict) -> dict | None:
+    """Pre-call MEMORY.md enforcement for an active /goal: the due-checkpoint block, and the call counter that
+    makes a checkpoint due mid-turn."""
+    if not _goal_active(ctx):
+        return None
+    if not _state.get("memory_due"):
+        h = _memory_hash()
+        if h is None:
+            return None
+        if h != _state.get("mem_hash_seen"):
+            _state.update(mem_hash_seen=h, calls_since_memory=0)
+        _state["calls_since_memory"] += 1
+        if _state["calls_since_memory"] > MEMORY_CHECKPOINT_CALLS:
+            _memory_due_set(f"{MEMORY_CHECKPOINT_CALLS} tool calls since MEMORY.md last changed")
+    return _memory_due_block(tool_name, a)
+
+
 def _make_pre_tool_call(ctx):
     def _on_pre_tool_call(tool_name=None, args=None, tool_call_id=None, **_kw):
         if os.environ.get("GOAL_SUPERVISOR_CHILD") or DISABLED_FLAG.exists() or not tool_name:
@@ -807,8 +933,28 @@ def _make_pre_tool_call(ctx):
         a = _args_dict(args)
         if _turn.get("interrupted"):
             return {"action": "block", "message": "[Supervisor guard] Turn is being stopped; no more tool calls."}
+        mem_block = _memory_checkpoint_guard(ctx, tool_name, a)
+        if mem_block is not None:
+            return mem_block
         clamp = _large_read_clamp(a) if tool_name == "read_file" else None
         key = _call_key(tool_name, a)
+        shape = _shape_key(tool_name, a)
+        banned = next((k for k in (key, shape) if k and k in _state["banned"]), None)
+        if banned is not None:
+            # The per-turn counts reset with each interrupt, so without this the call that set it off ran again
+            # every turn (the same ls after interrupts at 4 turns in a row, 2026-12-12).
+            _log({"guard": "banned", "tool": tool_name, "args": _clip(json.dumps(a), 300)})
+            return _blocked(ctx, banned, tool_name, a, (
+                f"[Supervisor guard] Blocked: this {tool_name} call is ruled out. An earlier interrupt stopped your "
+                "turn because you kept re-sending it, and no file has been edited since, so it cannot return "
+                "anything new. Its result is already in your context: use it, or take a different approach."))
+        if COMPRESSION_MARKER in json.dumps(a, ensure_ascii=False):   # the key has the marker ASCII-escaped
+            _log({"guard": "compressed_args", "tool": tool_name, "args": _clip(json.dumps(a), 300)})
+            return _blocked(ctx, key, tool_name, a, (
+                f"[Supervisor guard] Blocked: this {tool_name} call contains Hermes' {COMPRESSION_MARKER} …⟫ marker. "
+                "You copied it from an earlier call that Hermes shortened to save context, so it is incomplete and "
+                "would not do what the original did. Write the full call again from what you need now; never copy "
+                "an earlier call's arguments."))
         n = _turn["calls"].get(key, 0)
         if n >= _repeat_limit(tool_name):
             prev = _turn["previews"].get(key, "")
@@ -819,6 +965,16 @@ def _make_pre_tool_call(ctx):
                 "Repeating it will not change the answer, and re-sending it again will stop your turn. Use that "
                 "result, change the path/pattern/offset, or try a different approach; if you are stuck, record "
                 "what you found in MEMORY.md and say what is blocking you."))
+        if shape is not None:
+            s = _turn["calls"].get(shape, 0)
+            if s >= SHAPE_REPEAT_LIMITS[tool_name]:
+                _log({"guard": "shape_repeat", "tool": tool_name, "count": s + 1, "args": _clip(json.dumps(a), 300)})
+                return _blocked(ctx, shape, tool_name, a, (
+                    f"[Supervisor guard] Blocked: you have run this {tool_name} command {s} times this turn with "
+                    "only its numbers (addresses, offsets, line ranges) changed. Nudging the range is not finding "
+                    "the answer. Treat this lead as exhausted: record it in MEMORY.md under Confirmed Dead Ends with "
+                    "what each attempt returned, then try a different tool or the next hypothesis in your plan."))
+            _turn["calls"][shape] = s + 1
         _turn["calls"][key] = n + 1
         if tool_name.startswith(REA_PREFIX):
             with _lock:
@@ -861,10 +1017,12 @@ def _on_post_tool_call(tool_name=None, args=None, result=None, status=None, tool
         noop = '"no_change": true' in str(result or "")
         if not noop and Path(str(a.get("path") or "")).name != "MEMORY.md":
             _turn["calls"].clear()
+            _state["banned"].clear()
         return None
     key = _call_key(tool_name, a)
     key = _turn.get("alias", {}).get(key, key)
-    _turn["previews"][key] = str(result or "")[:600]
+    if not _is_guard_result(result):   # else the next block quotes the last block, nesting one per re-send
+        _turn["previews"][key] = str(result or "")[:600]
     return None
 
 
@@ -925,7 +1083,7 @@ def _make_hook(ctx):
         with _lock:
             if _state["goal_key"] != goal_key:
                 _state.update(goal_key=goal_key, consecutive_steers=0, total_steers=0, recent=[],
-                              consecutive_failopen=0)
+                              consecutive_failopen=0, banned={}, memory_due=None, calls_since_memory=0)
         focus = _current_focus(goal_key)
         _state["reviewed"].add(goal_key)   # turn 1 is over: later turns get the supervisor's focus, not the brief
         cwd = Path(os.environ.get("TERMINAL_CWD") or os.getcwd())
@@ -993,8 +1151,10 @@ def _make_hook(ctx):
             elif decision == "continue":
                 decision, message = "steer", _memory_order(result.get("memory", ""))
                 reason = f"{reason} | MEMORY.md not updated this turn"
+                _memory_due_set("MEMORY.md was not updated last turn")
             elif decision == "steer":
                 message = _memory_order(result.get("memory", "")) + "\n\nThen: " + message
+                _memory_due_set("MEMORY.md was not updated last turn")
             else:
                 memory_only_after_escalation = True
 

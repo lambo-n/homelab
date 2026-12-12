@@ -587,10 +587,15 @@ History and the restore-test numbers:
     "[response interrupted]" markers mid-run;
   - `AGENTS.md` and the other instruction files write-protected
     (`security.protected_instruction_files`);
+  - `approvals.timeout: 31536000`: a dangerous-command prompt waits for an
+    answer instead of denying after the stock 300 s, so an unwatched `/goal`
+    stays parked on it. A year is the most Hermes accepts; nothing turns the
+    timeout off;
   - standing rules to push back on impossible asks, ask when a term is
     ambiguous, stay in scope, never decrypt a secret, change strategy after a
     timeout instead of re-running, keep the project's `MEMORY.md` current,
-    and not inventory the toolchain.
+    drop a lead after three empty attempts at it, and not inventory the
+    toolchain.
 
   History and results: [`archive/HERMES-TRIAL.md`](archive/HERMES-TRIAL.md).
 
@@ -696,14 +701,20 @@ History and the restore-test numbers:
   editing `AGENTS.md`, retrying a dead end, a change of scope) becomes an
   escalation, and so does a third stalled steer in a row. Within a turn the
   plugin blocks an identical call made more than twice with no edit between
-  (three times for `terminal`, more for REA status polls), cuts whole reads
+  (three times for `terminal`, more for REA status polls), and a
+  `terminal` command run a seventh time with only its numbers changed
+  (addresses, offsets, line ranges). It blocks a call that still carries
+  Hermes' `⟪HERMES-CONTEXT-COMPRESSION …⟫` marker, which means the model
+  copied an earlier call that the compressor had shortened. It cuts whole reads
   of files over 24 KB to 200-line windows, and never interrupts a REA call in
   flight. A turn that keeps re-sending a blocked call is interrupted with an
   order to checkpoint and switch approach; the goal keeps running. The
   interrupt starts a fresh turn with fresh counts, so the third turn in a row
   stuck on the same call is ended the way Hermes ends a turn out of
   iterations: the model writes a toolless summary, the supervisor reviews it,
-  and the next turn is steered with that call ruled out. A tool call
+  and the next turn is steered with that call ruled out. A call that set off
+  an interrupt stays blocked in later turns until a file other than
+  `MEMORY.md` is edited. A tool call
   that hits Hermes' 420 s tool deadline is interrupted the same way, with the
   plugin's call on it: a long-running process run in the foreground (a game
   client, GUI app, server or log follower, matched on each command's own
@@ -711,7 +722,13 @@ History and the restore-test numbers:
   separate calls; anything else may be hanging and is to be diagnosed, not
   re-run. Either way the agent records the lesson in `MEMORY.md` first. A
   working turn that leaves `MEMORY.md` untouched gets an order to
-  update it, and repeatedly ignored orders escalate. An error, a timeout
+  update it, and repeatedly ignored orders escalate. Worded orders alone did
+  nothing (a 652-message session ignored 11 of them and never wrote
+  `MEMORY.md`), so a checkpoint is enforced: after an interrupt, after such an
+  order, and after 40 tool calls in a row without a change to `MEMORY.md`,
+  every call but reading and patching `MEMORY.md` or `goal.md` is blocked
+  until its bytes change. Five ignored blocks lift it for the rest of the
+  turn, and the review orders it again. An error, a timeout
   (240 s) or a review that finishes too late to act counts as `continue` and
   leaves the focus as it was; three in a row escalate, since the agent would
   otherwise repeat that focus with nobody replacing it. A project can add its own reserved topics in

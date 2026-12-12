@@ -167,6 +167,13 @@ agent:
       MEMORY.md (never AGENTS.md, which is write-protected) and todo before
       continuing.
     - >-
+      When three attempts at the same unknown come back empty (other address
+      ranges, grep patterns or tools), the lead is exhausted: record it in
+      MEMORY.md under Confirmed Dead Ends with what each attempt returned,
+      then move to the next hypothesis. Reopen it only when a new result
+      changes where you would look. "No static callers" means an indirect
+      call, not a search to repeat with nudged ranges.
+    - >-
       Never inventory installed tools, packages, or `--version` numbers.
       Assume the toolchain in MEMORY.md is accurate; only check a specific
       binary in one batched command if you are immediately about to invoke it
@@ -214,10 +221,14 @@ tool_loop_guardrails:
 
 # AGENTS.md and the other instruction files are read-only to the agent.
 # Destructive slash commands (/clear, /new, …) run without a confirmation.
+# A dangerous-command prompt waits for an answer instead of denying after
+# 300 s, so a /goal run stays parked on it. 31536000 (one year) is the most
+# Hermes accepts (agent/deadline.py MAX_SAFE_TIMEOUT_S); no value disables it.
 security:
   protected_instruction_files: true
 approvals:
   destructive_slash_confirm: false
+  timeout: 31536000
 
 telemetry:
   shared_metrics:
