@@ -222,6 +222,10 @@ agent:
       Assume the toolchain in MEMORY.md is accurate; only check a specific
       binary in one batched command if you are immediately about to invoke it
       and aren't sure it exists.
+    - >-
+      Don't put commentary or reasoning in terminal commands as # comments.
+      Write a short note as normal message text, then make the tool call with
+      only the command.
 
 compression:
   enabled: true
@@ -281,3 +285,10 @@ telemetry:
 
 updates:
   check: false
+
+# One-time CLI prompts already answered, so a fresh profile doesn't ask.
+onboarding:
+  seen:
+    openclaw_residue_cleanup: true
+    tool_progress_prompt: true
+    busy_input_prompt: true

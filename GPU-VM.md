@@ -728,10 +728,17 @@ History and the restore-test numbers:
   **MK on the default profile.** Where `~/.local/bin/mk-0` exists (the
   wrapper the MK installer generates, per machine), `install.sh` merges
   [`mk.yaml`](scripts/llm/hermes/mk.yaml): MK's MCP server, which runs Luau
-  scripts in a live Roblox client. Without either overlay the default profile
-  has no MCP servers.
+  scripts in a live Roblox client.
 
-  Check with `hermes tools list` (`rea` and `mk` where their overlays
+  **GhidraMCP on the default profile.** Where
+  `~/.local/bin/bridge-mcp-ghidra` exists (the bethington/ghidra-mcp bridge,
+  a uv tool, per machine), `install.sh` merges
+  [`ghidra-mcp.yaml`](scripts/llm/hermes/ghidra-mcp.yaml): an MCP server that
+  drives the GhidraMCP plugin inside a running Ghidra GUI at
+  `127.0.0.1:8089`, so its tools answer only while that GUI is open. Without
+  any of these overlays the default profile has no MCP servers.
+
+  Check with `hermes tools list` (`rea`, `mk` and `ghidra-mcp` where their overlays
   applied, otherwise no MCP servers) and `roblox tools list`
   (`roblox-studio [include only: …]`, 16 names). The tools reach Studio only
   while Studio is open with the MCP plugin.
