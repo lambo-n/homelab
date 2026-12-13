@@ -71,7 +71,7 @@ and this file is why.
 |---|---|---|
 | PSUs | **2 × 800 W redundant**, Liteon, Dell P/N `0C8T2PA04` | `dmidecode -t 39`, 2026-12-04 |
 | PSU fans | Sunon `VF40281BX-D180-S9H`, 12 V, 15.24 W (Dell's stock fan: Sunon `VF40281BX-Q734-S9H`, 12 V, 25.20 W) | owner, 2026-12-04 |
-| Load sharing | **Hot Spare on**: at idle PSU 1 carries the load (~192 W) and PSU 2 sleeps at 0 A; under load both share it evenly (2.2 A each at 504 W) | `ipmitool sdr elist`, 2026-12-04 |
+| Load sharing | **Hot Spare on**: at idle PSU 1 carries the load (~192 W) and PSU 2 sleeps at 0 A. PSU 2 wakes near 288–336 W of host draw and then both share evenly (2.2 A each at 504 W); it sleeps again ~15–25 s after the load falls | `ipmitool sdr elist`, 2026-12-04 and 2026-12-13 |
 | Chassis fans | 8 populated (`Fan1`–`Fan8`), Fan Redundancy *Fully Redundant*, ~1,560 RPM at idle, 21 °C inlet, 31 °C exhaust | `ipmitool sdr elist`, 2026-12-04 |
 
 **The PSU fans are the most bothersome noise in the server.** Each PSU has a
@@ -79,7 +79,9 @@ small, high-RPM fan that its own firmware runs either off or at full speed.
 iDRAC's fan settings don't drive it and IPMI doesn't report its speed. At the
 stock 275 W GPU cap the fans come on within seconds. A lower cap delays them:
 the PSU housing heats more slowly, but long sustained load can still bring them
-on (see [`GPU-VM.md`](GPU-VM.md) → *Fan noise and power profiles*). The fitted
+on (see [`GPU-VM.md`](GPU-VM.md) → *Fan noise and power profiles*). An 80 W
+cap (`ultra-quiet`) keeps the host near 288 W, and the fans stay off even when
+PSU 2 wakes briefly at that load. The fitted
 fans are a good bit quieter than stock at full speed, but still noticeable. The
 B70's own fan is not a noise problem.
 
@@ -89,7 +91,10 @@ Other levers, if that isn't enough: a higher chassis fan floor in iDRAC
 intake air and trades a low hum for the whine; and higher-rated, more efficient
 PSUs, which shed less heat at the same load. Long-run checks are open in
 [`BACKLOG.md`](BACKLOG.md) → *Host*. History:
-[`archive/HARDWARE-FINDINGS.md`](archive/HARDWARE-FINDINGS.md#2026-12-04--quieter-psu-fans-fitted).
+[`archive/HARDWARE-FINDINGS.md`](archive/HARDWARE-FINDINGS.md#2026-12-04--quieter-psu-fans-fitted)
+(fans fitted) and
+[*2026-12-13*](archive/HARDWARE-FINDINGS.md#2026-12-13--hot-spare-and-psu-fans-at-160-w-and-80-w)
+(Hot Spare at 160 W and 80 W).
 
 > ⚠️ **The fitted fans draw about 40% less power than stock, so they probably
 > move less air**, and IPMI doesn't report the PSUs' internal temperature. Watch

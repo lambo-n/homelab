@@ -109,7 +109,7 @@ temperatures, fan speed and tok/s as 2,800, because the cap already holds the
 clock below it.
 
 **`gpu-profile`** (`scripts/llm/gpu-profile` → `/usr/local/sbin/`) sets one of
-two profiles and saves it to `/etc/gpu-profile` (outside `/etc/llama`, which is `750` for the API keys, so `status` works without sudo);
+three profiles and saves it to `/etc/gpu-profile` (outside `/etc/llama`, which is `750` for the API keys, so `status` works without sudo);
 **`gpu-profile.service`** reapplies it at boot, before the inference services,
 because both settings are runtime-only. `sudo llm-mode status` shows the saved
 profile. The profile is independent of the mode: agent-3.8 mode can run quiet.
@@ -118,10 +118,42 @@ profile. The profile is independent of the mode: agent-3.8 mode can run quiet.
 |---|---|---|---|
 | `normal` | 275 W | 2,800 MHz | stock, full speed; the PSU fans run under sustained load |
 | `quiet` | 160 W | 2,800 MHz | delays the PSU fans, which still come on under long sustained load; ~16% slower generation than `normal` |
+| `ultra-quiet` | 80 W by default, any 50–275 W | 2,800 MHz | PSU fans stay off under interactive load; for Qwen 4 (A3B) models, not the dense 27B |
 
-`normal` is stock rather than a middle cap because no cap keeps the PSU fans
-off, and a middle cap only delays them slightly more than stock does.
+`normal` is stock rather than a middle cap because no middle cap keeps the
+PSU fans off, and a middle cap only delays them slightly more than stock does.
 `quiet` buys quiet for shorter bursts of work, not for sustained load.
+
+`ultra-quiet` at 80 W keeps the host near 288 W, close to the point where PSU 2
+wakes from Hot Spare ([`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise)),
+and the PSU fans stay off: ~25 minutes of interactive Hermes use on
+`uncensored-4-agent` never brought them on. The cost depends on the model.
+Qwen4-35B-A3B reads only ~3B parameters per token, so it still generates fast:
+
+| `uncensored-4-agent` at 80 W | Generation | Prompt processing |
+|---|---|---|
+| Short context (under 1k tokens) | ~40 tok/s | — |
+| 16k in context | ~33 tok/s | ~230–340 tok/s |
+| 77k in context | ~21 tok/s | ~230–340 tok/s |
+
+Generation slows with context at about 25 ms per token plus 0.29 ms per
+1,000 tokens in context, so at 80 W a session near 400k generates at
+~7 tok/s. The dense 27B reads all 27B parameters per token and already falls
+to 9.3 tok/s at 120 W, so `ultra-quiet` suits it poorly.
+
+`ultra-quiet` takes its cap as an argument and saves it with the profile, so
+a step down the caps is one command each, kept across reboots:
+
+```bash
+sudo gpu-profile ultra-quiet 100
+```
+```bash
+sudo gpu-profile quiet
+```
+
+The card idles at ~44 W (from `hwmon/energy1_input`), so the lowest useful cap
+sits well above that; the driver publishes no minimum, and a cap the card
+clamps prints `asked … card reports …` and isn't saved.
 
 > ⚠️ **`gpu-profile set W MHZ` isn't saved.** It's for experiments; the
 > saved profile comes back at the next boot or with `sudo gpu-profile apply`.
@@ -147,8 +179,8 @@ Checking it:
 |---|---|
 | `gpu-profile status` | `saved:` and `power cap:` / `max clock:` match the same row of the table above |
 | `sudo gpu-profile apply` | `profile <saved>` then `power cap … W, max clock … MHz` matching it; a value the card refused prints `asked … card reports …` and exits 1 |
-| `node_hwmon_power_cap_watt{instance="llm"}` in Prometheus | the saved profile's cap: `275` or `160` |
-| `systemctl status gpu-profile` after a VM reboot | `active (exited)`, log line `profile quiet` (or `normal`) |
+| `node_hwmon_power_cap_watt{instance="llm"}` in Prometheus | the saved profile's cap: `275`, `160`, or ultra-quiet's watts |
+| `systemctl status gpu-profile` after a VM reboot | `active (exited)`, log line `profile quiet`, `profile normal` or `profile ultra-quiet <W>` |
 
 ---
 
