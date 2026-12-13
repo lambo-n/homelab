@@ -45,3 +45,29 @@ evenly. Neither run logged a PSU fault. Both were too short to heat the PSU
 housing fully: with the stock fans, a lower cap only delayed the fans under
 long sustained load. So the 160 W result says they start late, not that they
 never start. A longer run at each cap was not done.
+
+## 2026-12-13 — Hot Spare and PSU fans at 160 W and 80 W
+
+The question: with Hot Spare on, does the `quiet` profile keep the whole
+system, GPU included, on one PSU? Logged with `ipmitool sdr elist` every ~5 s
+(input current at 120 V, 0.2 A steps) while the owner ran load and listened.
+
+**160 W (`quiet`), a short test until the PSU fans came on.** Idle was 192 W on
+PSU 1 alone. Within ~5 s of load the host reached 336 W and PSU 2 woke; the two
+then split it evenly (1.4–1.6 A each, peak 384 W). The PSU fans came on within
+~25 s, with each PSU carrying ~170–190 W, no more than PSU 1 carries alone at
+idle with its fan off. PSU 2 slept again ~15 s after the load stopped. Whether
+one fan or both came on wasn't audible.
+
+**80 W (the new `ultra-quiet` profile), ~25 minutes of interactive Hermes use**
+on `uncensored-4-agent`, 13:13–13:39 UTC, the PSUs logged from 13:22. The host sat at 240–288 W, mostly on
+PSU 1 (2.0–2.6 A). PSU 2 woke 5 times for ~25 s each (32 of 210 samples),
+splitting 1.2–1.4 A each, with the host still reading 288 W. The PSU fans
+never came on, including while PSU 2 was awake. Exhaust stayed at 24 °C and
+the card at 47 °C. The card held 78–80 W under load (`hwmon/energy1_input`).
+
+So PSU 2 wakes somewhere between ~288 and 336 W of host draw. Waking alone
+doesn't start the fans at this load, and keeping the host below ~300 W keeps
+them off for interactive use. A Dell redundancy policy of A/B Grid Redundant
+was set throughout; whether it affects the wake point wasn't tested.
+

@@ -1,12 +1,14 @@
 #!/bin/bash
-# Power/clock profile for the Arc Pro B70: quiet or normal. GPU-VM.md →
-# *Fan noise and power profiles*.
+# Power/clock profile for the Arc Pro B70: ultra-quiet, quiet or normal.
+# GPU-VM.md → *Fan noise and power profiles*.
 #
 # Above ~180 W of sustained GPU load the host's PSU fans spin up with a loud,
 # high-pitched whine (the card itself stays quiet), and near 70 °C the card's
 # fan jumps past 3,000 RPM; the stock xe driver gives no fan or voltage
-# control. quiet caps power to stay below both; normal is stock, since the
+# control. quiet caps power to delay both; normal is stock, since the
 # PSU fans run under sustained load either way and speed is worth more.
+# ultra-quiet is a much lower cap, for finding the host draw below which
+# the PSU fans stay off; its wattage is an argument, saved with it.
 # Both settings are runtime-only (lost on a driver reload or VM reboot), so
 # the chosen profile is saved to $STATE and gpu-profile.service reapplies it
 # at boot.
@@ -22,6 +24,13 @@ NORMAL_W=275
 NORMAL_MHZ=2800
 QUIET_W=160
 QUIET_MHZ=2800
+# ultra-quiet: default cap when none is given, and the range accepted.
+# The card idles at ~44 W, so a cap near that starves it; the card may
+# also clamp a low cap, which set_limits catches.
+ULTRA_W=80
+ULTRA_MHZ=2800
+ULTRA_MIN_W=50
+ULTRA_MAX_W=$NORMAL_W
 
 STATE=/etc/gpu-profile
 
@@ -29,7 +38,10 @@ usage() {
   cat <<'USAGE'
 usage: sudo gpu-profile PROFILE
 
-  quiet    160 W: PSU fans stay off, ~16% slower generation
+  ultra-quiet [W]
+           W watts (default 80), saved with the profile; for
+           finding where the PSU fans stay off, much slower
+  quiet    160 W: delays the PSU fans, ~16% slower generation
   normal   275 W: stock, full speed; PSU fans run under sustained load
   apply    reapply the saved profile (gpu-profile.service runs this at boot)
   set W MHZ
@@ -87,8 +99,10 @@ set_limits() {
   echo "power cap ${got_w} W, max clock ${got_mhz} MHz"
 }
 
+# $1 profile, $2 ultra-quiet's watts (from the command line or $STATE)
 apply_profile() {
   case "$1" in
+    ultra-quiet) set_limits "${2:-$ULTRA_W}" "$ULTRA_MHZ" ;;
     quiet) set_limits "$QUIET_W" "$QUIET_MHZ" ;;
     normal) set_limits "$NORMAL_W" "$NORMAL_MHZ" ;;
     *) echo "gpu-profile: unknown profile '$1' in $STATE" >&2; return 1 ;;
@@ -98,6 +112,15 @@ apply_profile() {
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
   quiet|normal|apply|status) ;;
+  ultra-quiet)
+    w=${2:-$ULTRA_W}
+    if ! [[ $w =~ ^[0-9]+$ ]] || [ "$w" -lt "$ULTRA_MIN_W" ] ||
+       [ "$w" -gt "$ULTRA_MAX_W" ]; then
+      echo "gpu-profile: ultra-quiet takes watts," \
+        "${ULTRA_MIN_W}-${ULTRA_MAX_W}" >&2
+      exit 2
+    fi
+    ;;
   set) [ $# -eq 3 ] || { usage >&2; exit 2; } ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -122,10 +145,18 @@ case "$1" in
     echo "$1" > "$STATE"
     echo "profile $1 saved; reapplied at boot by gpu-profile.service"
     ;;
+  ultra-quiet)
+    apply_profile ultra-quiet "$w"
+    echo "ultra-quiet $w" > "$STATE"
+    echo "profile ultra-quiet $w saved; reapplied at boot by" \
+      "gpu-profile.service"
+    ;;
   apply)
-    p=$(cat "$STATE" 2>/dev/null || echo normal)
-    echo "profile $p"
-    apply_profile "$p"
+    # $STATE is one line: quiet, normal, or "ultra-quiet W"
+    p=normal w=
+    if [ -r "$STATE" ]; then read -r p w < "$STATE" || true; fi
+    echo "profile $p${w:+ $w}"
+    apply_profile "$p" "$w"
     ;;
   set)
     set_limits "$2" "$3"
@@ -135,9 +166,11 @@ case "$1" in
   status)
     echo "saved:     $(cat "$STATE" 2>/dev/null || echo "normal (none saved)")"
     echo "power cap: $(( $(cat "$HW/power1_cap") / 1000000 )) W" \
-      "(quiet ${QUIET_W}, normal ${NORMAL_W})"
+      "(ultra-quiet ${ULTRA_W} by default, quiet ${QUIET_W}," \
+      "normal ${NORMAL_W})"
     echo "max clock: $(cat "$FREQ/max_freq") MHz" \
-      "(quiet ${QUIET_MHZ}, normal ${NORMAL_MHZ}); now $(cat "$FREQ/act_freq") MHz"
+      "(${NORMAL_MHZ} in every profile); now" \
+      "$(cat "$FREQ/act_freq") MHz"
     echo "fan:       $(cat "$HW/fan1_input") RPM"
     echo "temps:     pkg $(temp pkg) °C, vram $(temp vram) °C," \
       "pcie $(temp pcie) °C"
