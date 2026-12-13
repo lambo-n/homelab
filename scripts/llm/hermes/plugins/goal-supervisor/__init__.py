@@ -19,6 +19,10 @@ Per project, beside MEMORY.md and goal.md in the work agent's cwd (both optional
   goal-supervisor.json  {"reserved": [["<regex>", "<why>"], ...]}: more topics only the user decides
   goal-supervisor.md    standing decisions and extra escalation rules, put into every review prompt
 
+Thinking sessions (the llama-think provider, enable_thinking: true) are reviewed only when a turn shows trouble
+(_trouble_signals) or after THINKING_REVIEW_EVERY clean turns; a clean turn skips the review and clears the
+focus, so a thinking worker follows goal.md's plan itself. The guards and the stock judge run every turn.
+
 Fail-open: any error, timeout or unparseable reply means "continue" (the stock judge runs as usual).
 The focus then stays as it was, and the judge, seeing one turn, can't tell the agent is repeating it, so
 MAX_CONSECUTIVE_FAILOPEN reviews in a row that time out, error or act too late escalate.
@@ -127,7 +131,8 @@ _state: dict = {"goal_key": None, "consecutive_steers": 0, "total_steers": 0, "r
                 "memory_due": None,   # {"reason", "hash", "reads", "blocks"}: see _memory_due_block
                 "calls_since_memory": 0, "mem_hash_seen": None,
                 "banned": {},   # call key -> tool name: calls that set off a stuck interrupt, across turns
-                "reviewed": set()}   # goal keys the supervisor has reviewed at least once (this process)
+                "reviewed": set(),   # goal keys the supervisor has reviewed at least once (this process)
+                "skipped_in_row": 0}   # thinking sessions: clean turns in a row whose review was skipped
 
 FOCUS_FILE = STATE_DIR / "focus.json"
 FOCUS_MAX_TURNS = 4   # turns on one unchanged focus before the review record flags it as too big
@@ -1000,6 +1005,8 @@ def _on_post_tool_call(tool_name=None, args=None, result=None, status=None, tool
     if os.environ.get("GOAL_SUPERVISOR_CHILD") or not tool_name:
         return None
     a = _args_dict(args)
+    if error_type or (status and status not in ("ok", "success", "completed")):
+        _turn["failed"] = _turn.get("failed", 0) + 1
     if tool_name.startswith(REA_PREFIX):
         with _lock:
             _turn["rea_inflight"].discard(tool_call_id or _call_key(tool_name, a))
@@ -1035,6 +1042,7 @@ def _make_turn_start(ctx):
         _turn["blocks"] = {}
         _turn["alias"] = {}
         _turn["interrupted"] = False
+        _turn["failed"] = 0
         _turn["stuck_counted"] = False
         _turn["rea_inflight"] = set()
         _turn["deferred_interrupt"] = None
@@ -1057,6 +1065,48 @@ def _make_turn_start(ctx):
             pass
         return None
     return on_pre_llm_call
+
+
+# ---------------------------------------------------------------- trouble-only reviews (thinking sessions)
+# A thinking worker makes fewer per-step errors, so a per-turn review and focus mostly cost time; what it still
+# misses is acting on evidence against itself, checking before it claims success, and overthinking (stalls).
+# Those show up as the signals below, so only such a turn gets a review. ADaPT's "decompose as needed" applied
+# to supervision (archive/HERMES-TRIAL.md).
+THINKING_REVIEW_EVERY = 4   # clean turns in a row before a thinking session gets a routine review anyway
+_DONE_OR_BLOCKED_RE = re.compile(
+    r"goal (is )?(now )?(complete|completed|done|achieved|met)|all (the )?(steps|tasks) (are )?(done|complete)|"
+    r"\b(i am|i'm) (blocked|stuck)\b|\bblocked (on|by)\b|can(no|')t proceed|out of (ideas|leads)", re.I)
+
+
+def _thinking_session(cli) -> bool:
+    """True when the live agent sends enable_thinking: true. Read from the agent's own request overrides, not the
+    provider's name: Hermes runs every named provider as 'custom', and /model carries the overrides across."""
+    try:
+        extra = (getattr(getattr(cli, "agent", None), "request_overrides", None) or {}).get("extra_body") or {}
+        return (extra.get("chat_template_kwargs") or {}).get("enable_thinking") is True
+    except Exception:
+        return False
+
+
+def _trouble_signals(response: str, had_tools: bool, mem_changed: bool | None, forced) -> list:
+    """Reasons this turn needs a review; empty means a clean turn."""
+    sig = []
+    if _turn.get("failed"):
+        sig.append(f"{_turn['failed']} tool call(s) failed or timed out")
+    if _turn.get("blocks"):
+        sig.append("a guard blocked a repeated call")
+    if _turn.get("interrupted") or forced:
+        sig.append("the turn was interrupted")
+    if not had_tools:
+        sig.append("no tool calls (stalled, summarising or asking)")
+    if mem_changed is False and had_tools:
+        sig.append("MEMORY.md not updated")
+    tail = (response or "")[-800:]
+    if _QUESTION_RE.search(tail):
+        sig.append("the reply asks something")
+    if _DONE_OR_BLOCKED_RE.search(tail):
+        sig.append("the reply claims done or blocked")
+    return sig
 
 
 # ---------------------------------------------------------------- hook
@@ -1083,7 +1133,8 @@ def _make_hook(ctx):
         with _lock:
             if _state["goal_key"] != goal_key:
                 _state.update(goal_key=goal_key, consecutive_steers=0, total_steers=0, recent=[],
-                              consecutive_failopen=0, banned={}, memory_due=None, calls_since_memory=0)
+                              consecutive_failopen=0, banned={}, memory_due=None, calls_since_memory=0,
+                              skipped_in_row=0)
         focus = _current_focus(goal_key)
         _state["reviewed"].add(goal_key)   # turn 1 is over: later turns get the supervisor's focus, not the brief
         cwd = Path(os.environ.get("TERMINAL_CWD") or os.getcwd())
@@ -1102,7 +1153,23 @@ def _make_hook(ctx):
             forced = _state.pop("forced_end", None)
             _state["stuck_streak"] = None
 
-        _say("👁  Supervisor reviewing this turn…")
+        if _thinking_session(cli):
+            trouble = _trouble_signals(assistant_response, had_tools, mem_changed, forced)
+            if not trouble and _state["skipped_in_row"] < THINKING_REVIEW_EVERY:
+                _state["skipped_in_row"] += 1
+                if focus is not None:
+                    _save_focus(None)   # a clean turn finished it; the worker goes back to goal.md's plan
+                _log(base | {"decision": "skipped", "reason": "thinking session, clean turn",
+                             "skipped_in_row": _state["skipped_in_row"], "focus_cleared": focus is not None,
+                             "memory_changed": mem_changed})
+                _say(f"✓ Supervisor: clean turn, review skipped (thinking session, "
+                     f"{_state['skipped_in_row']}/{THINKING_REVIEW_EVERY} before a routine review).")
+                return
+            _state["skipped_in_row"] = 0
+            _say("👁  Supervisor reviewing this turn: " + ("; ".join(trouble) if trouble else
+                 f"routine review after {THINKING_REVIEW_EVERY} clean turns"))
+        else:
+            _say("👁  Supervisor reviewing this turn…")
         try:
             prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed, focus, forced)
             result = _run_supervisor(prompt, cwd, model)
@@ -1265,6 +1332,8 @@ def _make_command():
                 f"Steers: {_state['consecutive_steers']} consecutive, {_state['total_steers']} this goal\n"
                 f"Working turns without a MEMORY.md update: {_state['turns_without_memory']}\n"
                 f"Reviews failed open in a row: {_state['consecutive_failopen']} (escalates at {MAX_CONSECUTIVE_FAILOPEN})\n"
+                f"Thinking sessions: clean turns skipped in a row: {_state['skipped_in_row']} "
+                f"(routine review after {THINKING_REVIEW_EVERY})\n"
                 f"Turn focus: {_clip(_state['focus']['task'], 300) + ' (turns: ' + str(_state['focus'].get('turns', 0)) + ')' if _state.get('focus') else '(none)'}\n"
                 f"{recent}\nLog: {LOG_FILE}\nEscalations: {ESCALATIONS_FILE}\nUsage: /supervisor [on|off|status]")
     return handle
