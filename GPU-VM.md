@@ -591,6 +591,20 @@ History and the restore-test numbers:
     breaks `/model` (⚠️ below);
   - non-thinking sampling sent per request in `extra_body`, overriding the
     thinking-mode defaults in `models.ini`;
+  - a second provider, `llama-think`: the same server, presets and windows
+    with thinking on and Qwen's thinking-mode sampling (1.0 / 0.95 / 20,
+    `presence_penalty` 1.5), for analysis and debugging sessions
+    (`hermes chat --provider llama-think -m uncensored-4-agent`). Side tasks
+    name `llama`, so compression and `/goal`'s judge stay non-thinking. Its
+    URL drops `/v1`, which llama-server also serves: Hermes maps a request
+    back to its provider entry by URL, so a shared URL sends `llama`'s
+    `extra_body` instead (⚠️ below);
+  - 1,800 s without a streamed token before Hermes drops a request
+    (`agent.local_stream_stale_timeout`, default 900), so re-reading a long
+    history on a slow card (`ultra-quiet`: ~27 min for 405k) isn't cut off.
+    It applies to every provider: Hermes runs a named provider as `custom`
+    and looks per-provider timeouts up under that id, so
+    `providers.<name>.request_timeout_seconds` is ignored;
   - nine toolsets (file, terminal, memory, session search, skills, todo,
     clarify, vision, search); no browser, messaging or cron. `search` is
     `web_search` alone, through the cluster's SearXNG (`SEARXNG_URL` in each
@@ -816,6 +830,12 @@ History and the restore-test numbers:
   > name until that file's `custom:http://192.168.50.107:8080/v1#…` entry is
   > deleted; Hermes then fetches the list again.
 
+  > ⚠️ **Two providers on one URL share one `extra_body`.** Hermes maps a
+  > request back to its provider entry by URL, and the first entry with
+  > that URL wins, so a second entry for the same server must differ in its
+  > URL (`llama-think` drops `/v1`). Check the payload, not the reply: a
+  > model can look like it reasoned without a `<think>` block.
+
   > ⚠️ **A repo HTML comment containing `ignore`, `override`, `system`,
   > `secret` or `hidden` blocks the whole file.** Hermes' context scanner
   > replaces AGENTS.md with a `[BLOCKED]` notice and the session runs without
@@ -832,6 +852,8 @@ History and the restore-test numbers:
   | `sudo llm-mode heretic-3.8` on `llm`, then `hermes -m heretic-3.8-agent chat -q "Reply with just OK"` and the `curl` with `?model=heretic-3.8-agent` | the same sampling, `n_ctx` 196608 |
   | `grep "Context file" ~/.hermes/logs/agent.log` after a session in `~/homelab` | no `blocked` line |
   | In an interactive `hermes` session: `/model heretic-3.8`, then any message | a reply, with no "could not reach" note on the switch |
+  | `HERMES_DUMP_REQUESTS=1 hermes -z "Say OK" --provider llama-think -m uncensored-4-agent`, then the newest `~/.hermes/sessions/request_dump_*.json` | `request.url` ends `:8080/chat/completions`; `extra_body` has `enable_thinking: true` and `temperature: 1.0` |
+  | The same with `--provider llama` | `request.url` ends `/v1/chat/completions`; `enable_thinking: false`, `temperature: 0.7` |
 
 ### Tool calling
 
