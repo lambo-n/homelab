@@ -192,3 +192,38 @@ error or too late to act) and when one focus has run six turns, two past the
 review prompt's "make it smaller" warning. On that session's log, the first
 rule would have paused the goal on the third failed review instead of
 letting it run.
+
+## goal-supervisor: trouble-only reviews for thinking sessions (2026-12-13)
+
+With thinking on (`llama-think`), the question was whether the per-turn
+review is still worth its cost: a fresh 6–10k-token request per turn, up to
+240 s, which also takes the slot from the worker. No test of a reasoning
+worker with a same-model supervisor was found, so the change rests on
+related results:
+
+| Source | Finding used |
+|---|---|
+| Sinha et al., *The Illusion of Diminishing Returns* (ICLR 2026, arXiv 2509.09677) | Models err more once their own mistakes are in context (self-conditioning), and size doesn't fix it; reasoning models largely avoid it (DeepSeek-V3 fails at 4 steps without chain-of-thought, R1 runs 100+) |
+| Huang et al., *LLMs Cannot Self-Correct Reasoning Yet* (ICLR 2024, arXiv 2310.01798) | Without outside feedback, self-correction doesn't help and can hurt |
+| Wang et al., arXiv 2611.13254 (abstract) | In 72% of failed multi-agent runs the trajectory already held evidence against the error; in 88% of those no agent acted on it |
+| Liu et al., arXiv 2611.17167 (abstract) | A model that acts poorly can still judge well after the fact |
+| Cemri et al., MAST (arXiv 2503.13657) | Premature termination and missing or wrong verification are a major failure class |
+| Cuadron et al., arXiv 2502.08235 | Reasoning models overthink about 3× as often in agent tasks (analysis paralysis, rogue actions, premature disengagement), and overthinking lowers success |
+| Self-preference studies (arXiv 2504.03846, 2601.22548, 2604.06996) | A model judging its own output tends to pass it; long reasoning before the verdict helps |
+
+Reading: thinking covers per-step execution, which the per-turn focus was
+built to compensate for, so that part is the likely redundancy. It doesn't
+cover acting on evidence against itself, checking before claiming success,
+or overthinking, so a review still pays on turns that show those. Hence
+ADaPT's "decompose only when the executor fails", applied to the review: skip
+it on clean turns, review on trouble, and review every fifth turn as a drift
+backstop. The guards and the judge are unchanged. The owner tests it on
+`llama-think` sessions; the measure is the steer and escalate rate against
+`skipped` in `~/.hermes/goal-supervisor/log.jsonl`.
+
+Checked with fake Hermes objects driving the plugin's hooks: a clean thinking
+turn skips and clears the focus; a failed tool, no MEMORY.md update, a "goal
+is complete" or question in the reply, or a turn with no tool calls each
+review; five clean turns give four skips then a review; a non-thinking
+session, or no agent object, reviews every turn.
+

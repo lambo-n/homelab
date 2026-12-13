@@ -750,6 +750,23 @@ History and the restore-test numbers:
   reserved topic or the goal's scope escalates instead; `/supervisor status`
   and `~/.hermes/goal-supervisor/focus.json` show the current one.
 
+  **Thinking sessions get a review only when a turn shows trouble.** When the
+  live agent sends `enable_thinking: true` (`--provider llama-think`; the
+  plugin reads the agent's request settings, not the provider name), a turn
+  is reviewed only if a tool call failed or timed out, a guard blocked a call,
+  the turn was interrupted, it made no tool calls, MEMORY.md wasn't updated,
+  or the reply's tail asks something or claims the goal done or blocked.
+  After four clean turns in a row the fifth is reviewed anyway. A clean turn
+  logs `"decision": "skipped"` and clears the focus, so the worker follows
+  `goal.md`'s plan itself until a review sets a new one. The guards and
+  Hermes' goal judge still run every turn, and non-thinking sessions are
+  reviewed every turn. Why: a thinking worker makes fewer per-step errors,
+  which is what the per-turn focus compensates for, but it still misses
+  evidence against itself, claims success unchecked and overthinks, and
+  those turns trip the signals above (`THINKING_REVIEW_EVERY` and
+  `_trouble_signals` in the plugin). Reasoning and sources:
+  [`archive/HERMES-TRIAL.md`](archive/HERMES-TRIAL.md#goal-supervisor-trouble-only-reviews-for-thinking-sessions-2026-12-13).
+
   A steer that touches a topic reserved for the user (sudo, credentials,
   editing `AGENTS.md`, retrying a dead end, a change of scope) becomes an
   escalation, and so does a third stalled steer in a row. Within a turn the
