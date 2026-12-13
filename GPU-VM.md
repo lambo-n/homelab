@@ -528,7 +528,13 @@ History and the restore-test numbers:
     `Auxiliary goal_judge: using llama (<that preset>)` after each turn, and
     `journalctl -u llama-router | grep "loading model"` on VM 105 shows no
     load between turns. The judge gets 300 s instead of 60 s, and
-    compression 600 s with thinking off. The background memory review is
+    compression 600 s. Both run with thinking off
+    (`chat_template_kwargs.enable_thinking: false` in each task's
+    `extra_body`, since side tasks don't inherit the provider's), and the
+    judge, which also carries the goal-supervisor's review, sends
+    `max_tokens: 4096` in the body: Hermes forwards `max_tokens` only to a
+    localhost llama-server. Without the cap, Qwen 4 reviews ran to the 240 s
+    timeout. The background memory review is
     off: each one is another full-context request on the single slot
     ([`background-review-compression-toggle.patch`](scripts/llm/hermes/patches/background-review-compression-toggle.patch)
     adds `auxiliary.background_review.compression_enabled` for when it's on);
@@ -553,8 +559,16 @@ History and the restore-test numbers:
     breaks `/model` (⚠️ below);
   - non-thinking sampling sent per request in `extra_body`, overriding the
     thinking-mode defaults in `models.ini`;
-  - eight toolsets (file, terminal, memory, session search, skills, todo,
-    clarify, vision); no web, browser, messaging or cron. `vision_analyze`
+  - nine toolsets (file, terminal, memory, session search, skills, todo,
+    clarify, vision, search); no browser, messaging or cron. `search` is
+    `web_search` alone, through the cluster's SearXNG (`SEARXNG_URL` in each
+    profile's `.env`, which `install.sh` writes; [`GITOPS.md`](GITOPS.md) →
+    *searxng*), with Hermes' fallback to public search services off and no
+    `web_extract`, which would send pages to a third-party service.
+    ⚠️ Search results land in the context of a model that also has
+    `terminal`, so a hostile snippet is one prompt injection from a shell
+    command on the machine running Hermes. The `llm` CLI keeps reading the
+    web and running code apart (*Tool calling*); Hermes doesn't. `vision_analyze`
     goes to the session's own preset (`auxiliary.vision`), like the side
     tasks above. llama-server takes images only when the preset loads an
     `mmproj` (vision projector): the four Qwen3.8-27B presets do (*The four
@@ -562,7 +576,7 @@ History and the restore-test numbers:
     Qwen 4 presets the tool returns an error. Check with
     `/props?model=qwen3.8-27b-agent` (with the API key):
     `"modalities":{"vision":true}`;
-  - `goals.max_turns: 40` turns per `/goal`, and `agent.max_turns: 100` tool
+  - `goals.max_turns: 20` turns per `/goal`, and `agent.max_turns: 200` tool
     calls per turn, with `tool_loop_guardrails` stopping a turn after 4
     identical failures or 6 failures of one tool. A successful call repeated
     with the same arguments and result is refused unrun after its third time
@@ -583,14 +597,28 @@ History and the restore-test numbers:
     run of failed `/goal` continuations it starts every continuation with
     the notice. Check: once a turn has failed, the replies to later
     `[Continuing toward your standing goal]` prompts don't start with it;
+  - a queued background-process notification previews as its title in the
+    session dock
+    ([`dock-notification-preview.patch`](scripts/llm/hermes/patches/dock-notification-preview.patch)).
+    Stock v2026.9.24 calls `display_text` as an attribute there, so the dock
+    shows `<bound method …>`;
   - `verify_on_stop: false`: its nudges withheld replies and injected
     "[response interrupted]" markers mid-run;
+  - `reasoning_overrides` with effort `"off"` for `uncensored-4` and
+    `uncensored-4-agent`. Hermes sends `reasoning_effort: medium` by
+    default, and that GGUF's own template takes only `xhigh`/`high`/`low`/`off`
+    (only `off` with thinking disabled); anything else is a 400 on the first
+    request. For the same reason no side task uses `reasoning_effort: none`;
+  - a dangerous-command prompt waits for an answer (`approvals.timeout:
+    31536000`, a year, the most Hermes accepts) instead of denying after
+    300 s, so a `/goal` run stays parked on it;
   - `AGENTS.md` and the other instruction files write-protected
     (`security.protected_instruction_files`);
   - standing rules to push back on impossible asks, ask when a term is
     ambiguous, stay in scope, never decrypt a secret, change strategy after a
     timeout instead of re-running, keep the project's `MEMORY.md` current,
-    and not inventory the toolchain.
+    record a lead under *Confirmed Dead Ends* after three empty attempts at
+    the same unknown, and not inventory the toolchain.
 
   History and results: [`archive/HERMES-TRIAL.md`](archive/HERMES-TRIAL.md).
 
@@ -623,8 +651,6 @@ History and the restore-test numbers:
     account actions, simulated input. The reasons are in the file;
   - `tool_search` pinned on, so MCP schemas load on demand rather than
     ~8k tokens of them on every turn;
-  - `web_search` through the cluster's SearXNG (`SEARXNG_URL` in that
-    profile's `.env`), with Hermes' fallback to public search services off;
   - the [`roblox-studio`](scripts/llm/hermes/skills/roblox-studio/SKILL.md)
     skill, and a standing instruction to load it: with Rojo, a script under
     the project tree is edited as a file, never in Studio, because Rojo
@@ -632,7 +658,7 @@ History and the restore-test numbers:
 
   **REA on the default profile.** Where the `rea` CLI and Ghidra exist,
   `install.sh` also merges [`rea.yaml`](scripts/llm/hermes/rea.yaml) into
-  the default profile, which otherwise has no MCP servers. It adds REA's MCP
+  the default profile. It adds REA's MCP
   server for reverse engineering with Ghidra (and JADX for APKs, where its jar
   is in `~/.hermes/cache`), with an 1,800 s tool timeout because Ghidra's
   first analysis of a large stripped binary takes well over 5 min. It also adds
@@ -642,8 +668,14 @@ History and the restore-test numbers:
   `~/.npm-global/bin/rea`), `GHIDRA_INSTALL_DIR` (`/opt/ghidra`) and
   `REA_JAVA_HOME` (`/usr/lib/jvm/java-25-openjdk`: Ghidra 12.2 needs Java 25).
 
-  Check with `hermes tools list` (`rea` where the overlay applied, otherwise
-  no MCP servers) and `roblox tools list`
+  **MK on the default profile.** Where `~/.local/bin/mk-0` exists (the
+  wrapper the MK installer generates, per machine), `install.sh` merges
+  [`mk.yaml`](scripts/llm/hermes/mk.yaml): MK's MCP server, which runs Luau
+  scripts in a live Roblox client. Without either overlay the default profile
+  has no MCP servers.
+
+  Check with `hermes tools list` (`rea` and `mk` where their overlays
+  applied, otherwise no MCP servers) and `roblox tools list`
   (`roblox-studio [include only: …]`, 16 names). The tools reach Studio only
   while Studio is open with the MCP plugin.
 
@@ -690,18 +722,30 @@ History and the restore-test numbers:
   editing `AGENTS.md`, retrying a dead end, a change of scope) becomes an
   escalation, and so does a third stalled steer in a row. Within a turn the
   plugin blocks an identical call made more than twice with no edit between
-  (three times for `terminal`, more for REA status polls), cuts whole reads
-  of files over 24 KB to 200-line windows, and never interrupts a REA call in
-  flight. A turn that keeps re-sending a blocked call is interrupted with an
-  order to checkpoint and switch approach; the goal keeps running. A tool call
+  (three times for `terminal`, more for REA status polls), and a `terminal`
+  command re-sent more than six times with only its numbers changed (an
+  address or line-range sweep). It blocks a call that carries Hermes'
+  `⟪HERMES-CONTEXT-COMPRESSION` marker, copied from an earlier call Hermes
+  shortened, cuts whole reads of files over 24 KB to 200-line windows, and
+  never interrupts a REA call in flight. A turn that keeps re-sending a
+  blocked call is interrupted with an order whose next call must be a patch
+  to `MEMORY.md`, then a different approach; the goal keeps running. The
+  call stays blocked in later turns until a file other than `MEMORY.md` is
+  edited, and the third interrupt in a row for the same call ends the turn
+  the way Hermes ends one out of iterations (a tool-free summary), so the
+  review steers away from it. A tool call
   that hits Hermes' 420 s tool deadline is interrupted the same way, with the
   plugin's call on it: a long-running process run in the foreground (a game
   client, GUI app, server or log follower, matched on each command's own
   program) is told to go in `terminal(background=true)` and be observed with
   separate calls; anything else may be hanging and is to be diagnosed, not
-  re-run. Either way the agent records the lesson in `MEMORY.md` first. A
-  working turn that leaves `MEMORY.md` untouched gets an order to
-  update it, and repeatedly ignored orders escalate. An error, a timeout
+  re-run. Either way the agent records the lesson in `MEMORY.md` first.
+  A `MEMORY.md` checkpoint comes due after 40 tool calls without a change to
+  it, after an interrupt, or after a turn that left it untouched; while it is
+  due, every tool but a patch to `MEMORY.md`/`goal.md`, `todo` and three
+  reads of those files is blocked. The block lifts for the turn after five
+  ignored orders, the review orders it again, and repeatedly ignored orders
+  escalate. An error, a timeout
   (240 s) or a review that finishes too late to act counts as `continue` and
   leaves the focus as it was; three in a row escalate, since the agent would
   otherwise repeat that focus with nobody replacing it. A project can add its own reserved topics in

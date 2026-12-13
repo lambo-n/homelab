@@ -1,0 +1,60 @@
+diff --git a/hermes_cli/cli_session_dock.py b/hermes_cli/cli_session_dock.py
+index da30559..bc5c142 100644
+--- a/hermes_cli/cli_session_dock.py
++++ b/hermes_cli/cli_session_dock.py
+@@ -26,7 +26,10 @@ def _prompt_text(item) -> str:
+     if isinstance(item, tuple):  # (text, images) from an image-attached submit
+         item = item[0]
+     # TimelineNotification carries a compact title; voice/seeded sentinels wrap their text.
+-    text = getattr(item, "display_text", None) or getattr(item, "text", None) or str(item)
++    label = getattr(item, "display_text", None)
++    if callable(label):  # ProcessNotificationBatch.display_text is a method; the dock has no registry (must not open state.db)
++        label = label()
++    text = label or getattr(item, "text", None) or str(item)
+     return " ".join(str(text).split())
+ 
+ 
+diff --git a/tests/hermes_cli/test_session_dock.py b/tests/hermes_cli/test_session_dock.py
+index 412b192..bf7bdb8 100644
+--- a/tests/hermes_cli/test_session_dock.py
++++ b/tests/hermes_cli/test_session_dock.py
+@@ -59,6 +59,23 @@ def test_dock_paints_goal_on_top_and_queue_last_and_follows_their_lifecycle(herm
+     assert dock.refresh() and not dock.has_rows and dock.dock_text(columns=80, rows=40) == ""
+ 
+ 
++def test_queued_process_notification_batch_previews_without_a_registry():
++    """A queued ProcessNotificationBatch has a *method* display_text(registry); the dock holds no
++    registry, so the preview must call it registry-free, not stringify the bound method (#queue-garbage)."""
++    from hermes_cli.cli_session_dock import _prompt_text
++    from tools.process_registry_notifications import ProcessNotificationBatch
++
++    one = ProcessNotificationBatch(
++        ((({"type": "completion", "session_id": "proc_abc", "command": "python train.py",
++            "exit_code": 0, "completion_reason": "exited"}), "raw model text"),))
++    assert _prompt_text(one) == "Background Process Finished: python train.py"
++    many = ProcessNotificationBatch(tuple(
++        (({"type": "completion", "session_id": f"p{i}", "command": "c", "exit_code": 0}), f"t{i}")
++        for i in range(3)))
++    assert _prompt_text(many) == "3 Background Processes Finished"
++    assert "bound method" not in _prompt_text(one)
++
++
+ def test_dock_ignores_a_goal_manager_left_over_from_another_session(hermes_home):
+     """After /new the cached manager still names the old session until it is rebuilt; the dock
+     must not paint the previous session's goal (and never opens state.db itself)."""
+diff --git a/tools/process_registry_notifications.py b/tools/process_registry_notifications.py
+index 14494a2..6f7c830 100644
+--- a/tools/process_registry_notifications.py
++++ b/tools/process_registry_notifications.py
+@@ -32,8 +32,9 @@ class ProcessNotificationBatch:
+                   "preserve failures and actionable results.]")
+         return "\n\n".join((header, *messages))
+ 
+-    def display_text(self, registry) -> str:
+-        return process_completion_display_text([event for event, _text in self._live(registry)])
++    def display_text(self, registry=None) -> str:
++        pairs = self._live(registry) if registry is not None else self.notifications
++        return process_completion_display_text([event for event, _text in pairs])
+ 
+ 
+ def group_process_notifications(notifications):
