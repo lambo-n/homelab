@@ -1,0 +1,10 @@
+# Merged over config.yaml into the default profile by install.sh, only where
+# ~/.local/bin/bridge-mcp-ghidra exists (GPU-VM.md → Consumers): the
+# bethington/ghidra-mcp bridge (a uv tool), which talks to the GhidraMCP
+# plugin inside a running Ghidra GUI at http://127.0.0.1:8089. Per machine,
+# not in git. install.sh fills in command with its path.
+
+mcp_servers:
+  ghidra-mcp:
+    command: bridge-mcp-ghidra
+    enabled: true
