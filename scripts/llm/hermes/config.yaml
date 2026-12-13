@@ -73,11 +73,18 @@ providers:
 # live main model (`-m` or `/model` included). Not `provider: main`: that
 # works at runtime but `hermes doctor` cannot resolve it.
 auxiliary:
+  # Side tasks don't get providers.llama.extra_body, so each one that needs
+  # Qwen's thinking off says so itself. Templates with thinking unset think at
+  # full effort. Not reasoning_effort: none: the uncensored-4 template rejects
+  # "none" with a 400.
+  #
   # Summaries without thinking. A 90k-token summary takes 60-90 s; 600 s
   # leaves room for a long prefill, inside compression's 1,200 s ceiling below.
   compression:
     provider: llama
-    reasoning_effort: "none"
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
     timeout: 600
   session_search:
     provider: llama
@@ -87,9 +94,17 @@ auxiliary:
     provider: llama
   # /goal's done/continue/blocked verdict after every turn, and contract
   # drafting. 60 s by default, too short for a long prefill at ~477 tok/s.
+  # Also the goal-supervisor plugin's review (same task). Thinking off, and an
+  # output cap in the body: Hermes forwards max_tokens only to a localhost
+  # llama-server, so the callers' 3000/4096 never reach this LAN one. Without
+  # both, Qwen 4 reviews looped for 11-13k tokens until the 240 s timeout.
   goal_judge:
     provider: llama
     timeout: 300
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
   title_generation:
     enabled: false
   # vision_analyze on the same preset: llama-server reads images only when
@@ -100,23 +115,43 @@ auxiliary:
     timeout: 120
 
 # Small fixed prompt: the full default toolset plus system prompt can exceed
-# 32k on its own. No web, browser, image, tts, cron or messaging.
+# 32k on its own. No browser, image, tts, cron or messaging. `search` is
+# web_search alone: SearXNG has no page extraction, and web_extract would go
+# to a third-party service.
 platform_toolsets:
-  cli: [file, terminal, memory, session_search, skills, todo, clarify, vision]
+  cli: [file, terminal, memory, session_search, skills, todo, clarify, vision, search]
+
+# Web search through the cluster's SearXNG (SEARXNG_URL in each profile's
+# .env, which install.sh writes).
+web:
+  search_backend: searxng
+  # No rotating to public free tiers (exa, parallel, …) when SearXNG fails:
+  # queries stay on the LAN.
+  keyless_fallback: false
 
 # /goal turn budget (default 20). Separate from agent.max_turns, which caps
 # tool calls within each single turn.
 goals:
-  max_turns: 40
+  max_turns: 20
 
 agent:
-  # Tool calls per turn: 100, so a /goal turn can explore deeper in one turn.
+  # Tool calls per turn: 200, so a /goal turn can explore deeper in one turn.
   # tool_loop_guardrails (below) stop a turn that repeats a failing call, and
   # the goal-supervisor plugin one that repeats the same successful call.
-  max_turns: 100
+  max_turns: 200
   # Off: verification_required nudges withheld replies and injected
   # "[response interrupted]" markers mid-run.
   verify_on_stop: false
+  # Global reasoning_effort defaults to "medium". The uncensored-4 GGUF's own
+  # template takes only xhigh/high/low/off, and only "off" with
+  # enable_thinking: false; anything else is a 400 on the first request.
+  reasoning_overrides:
+    uncensored-4:
+      enabled: true
+      effort: "off"
+    uncensored-4-agent:
+      enabled: true
+      effort: "off"
   # The first five are the failures the trial showed (archive/HERMES-TRIAL.md).
   coding_instructions:
     - >-
@@ -141,6 +176,13 @@ agent:
       every failed experiment or new discovery, update the project's
       MEMORY.md (never AGENTS.md, which is write-protected) and todo before
       continuing.
+    - >-
+      When three attempts at the same unknown come back empty (other address
+      ranges, grep patterns or tools), the lead is exhausted: record it in
+      MEMORY.md under Confirmed Dead Ends with what each attempt returned,
+      then move to the next hypothesis. Reopen it only when a new result
+      changes where you would look. "No static callers" means an indirect
+      call, not a search to repeat with nudged ranges.
     - >-
       Never inventory installed tools, packages, or `--version` numbers.
       Assume the toolchain in MEMORY.md is accurate; only check a specific
@@ -189,10 +231,14 @@ tool_loop_guardrails:
 
 # AGENTS.md and the other instruction files are read-only to the agent.
 # Destructive slash commands (/clear, /new, …) run without a confirmation.
+# A dangerous-command prompt waits for an answer instead of denying after
+# 300 s, so a /goal run stays parked on it. 31536000 (one year) is the most
+# Hermes accepts (agent/deadline.py MAX_SAFE_TIMEOUT_S); no value disables it.
 security:
   protected_instruction_files: true
 approvals:
   destructive_slash_confirm: false
+  timeout: 31536000
 
 telemetry:
   shared_metrics:
