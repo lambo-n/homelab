@@ -605,8 +605,8 @@ History and the restore-test numbers:
     It applies to every provider: Hermes runs a named provider as `custom`
     and looks per-provider timeouts up under that id, so
     `providers.<name>.request_timeout_seconds` is ignored;
-  - nine toolsets (file, terminal, memory, session search, skills, todo,
-    clarify, vision, search); no browser, messaging or cron. `search` is
+  - ten toolsets (file, terminal, memory, session search, skills, todo,
+    clarify, vision, search, code execution); no browser, messaging or cron. `search` is
     `web_search` alone, through the cluster's SearXNG (`SEARXNG_URL` in each
     profile's `.env`, which `install.sh` writes; [`GITOPS.md`](GITOPS.md) →
     *searxng*), with Hermes' fallback to public search services off and no
@@ -614,7 +614,18 @@ History and the restore-test numbers:
     ⚠️ Search results land in the context of a model that also has
     `terminal`, so a hostile snippet is one prompt injection from a shell
     command on the machine running Hermes. The `llm` CLI keeps reading the
-    web and running code apart (*Tool calling*); Hermes doesn't. `vision_analyze`
+    web and running code apart (*Tool calling*); Hermes doesn't. `execute_code`
+    (code execution) runs a Python script whose `hermes_tools` calls
+    (`read_file`, `write_file`, `search_files`, `patch`, `terminal`,
+    `web_search`) go back to Hermes over a socket, so a chain of tool calls
+    costs one model turn and only what the script prints enters the context:
+    fewer full-history re-reads on the single slot. A script gets only the
+    tools enabled here, so no `web_extract`; approvals and the environment
+    scrub apply to each call, and Hermes' defaults cap it at 300 s, 50 tool
+    calls and 50 KB of output (`code_execution.*`). Within a script, though,
+    a search result can reach `terminal` without the model reading it first.
+    The session keeps one Python kernel, so variables carry between calls.
+    `vision_analyze`
     goes to the session's own preset (`auxiliary.vision`), like the side
     tasks above. llama-server takes images only when the preset loads an
     `mmproj` (vision projector): the four Qwen3.8-27B presets do (*The four

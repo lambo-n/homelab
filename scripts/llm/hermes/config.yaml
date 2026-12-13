@@ -142,9 +142,13 @@ auxiliary:
 # Small fixed prompt: the full default toolset plus system prompt can exceed
 # 32k on its own. No browser, image, tts, cron or messaging. `search` is
 # web_search alone: SearXNG has no page extraction, and web_extract would go
-# to a third-party service.
+# to a third-party service. `code_execution` is execute_code: a Python script
+# calling read_file, write_file, search_files, patch, terminal and web_search
+# over RPC, so a chain of calls costs one model turn and only what the script
+# prints enters the context. Its stubs are those tools ∩ the ones enabled
+# here, so web_extract stays out of scripts too.
 platform_toolsets:
-  cli: [file, terminal, memory, session_search, skills, todo, clarify, vision, search]
+  cli: [file, terminal, memory, session_search, skills, todo, clarify, vision, search, code_execution]
 
 # Web search through the cluster's SearXNG (SEARXNG_URL in each profile's
 # .env, which install.sh writes).
