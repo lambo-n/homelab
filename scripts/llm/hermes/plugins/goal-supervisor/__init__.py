@@ -27,6 +27,11 @@ Fail-open: any error, timeout or unparseable reply means "continue" (the stock j
 The focus then stays as it was, and the judge, seeing one turn, can't tell the agent is repeating it, so
 MAX_CONSECUTIVE_FAILOPEN reviews in a row that time out, error or act too late escalate.
 
+Git (when the work agent's cwd is in a git repo with a commit): every turn is snapshotted under
+refs/goal-checkpoints/ before the review; the review's "commit" (yes | wip | no) or a hard cap (GIT_FORCE_TURNS
+snapshots / GIT_FORCE_LINES lines) turns the snapshots since the last commit into one commit, never on main/master or
+a detached HEAD, with a deny list for secrets, big files and submodules. See _git_checkpoint.
+
 Tool-call guard (pre_tool_call): identical calls past a per-turn limit are blocked; re-sending a blocked call
 interrupts the turn with a nudge, and the FORCE_END_AFTER_INTERRUPTS-th such interrupt in a row for the same call
 ends the turn with Hermes' max-iterations summary instead, so the supervisor reviews it and steers away from the call.
@@ -36,6 +41,8 @@ from __future__ import annotations
 
 import json
 import logging
+import fnmatch
+import hashlib
 import os
 import re
 import shutil
@@ -317,7 +324,7 @@ in your message.
 
 
 def _build_prompt(state, user_message: str, response: str, history: list, cwd: Path, mem_changed: bool | None = None,
-                  focus: dict | None = None, forced: dict | None = None) -> str:
+                  focus: dict | None = None, forced: dict | None = None, git: dict | None = None) -> str:
     recent = "\n".join(f"- {r}" for r in _state["recent"][-5:]) or "- (none yet)"
     prompt = f"""You are reviewing ONE finished turn of the work agent's /goal run. Reply with ONLY the JSON object described in your instructions.
 
@@ -349,6 +356,7 @@ Consecutive steers so far: {_state['consecutive_steers']} (more than {MAX_CONSEC
 ## goal.md
 {_read(cwd / 'goal.md', 9000)}
 """
+    prompt += _git_block(git)
     rules = cwd / "goal-supervisor.md"
     if rules.exists():
         prompt += f"""
@@ -428,9 +436,13 @@ def _parse(text: str) -> dict:
                         "focus_check": str(obj.get("focus_check", "") or "")[:400],
                         "goal_adjust": (str(obj.get("goal_adjust", "") or "none").strip().lower()
                                         if str(obj.get("goal_adjust", "")).strip().lower() in ("none", "slight", "significant")
-                                        else "none")}
+                                        else "none"),
+                        "commit": (str(obj.get("commit", "") or "no").strip().lower()
+                                   if str(obj.get("commit", "")).strip().lower() in ("yes", "wip", "no") else "no"),
+                        "commit_message": str(obj.get("commit_message", "") or "")[:2000]}
     return {"decision": "continue", "reason": "unparseable supervisor reply (fail-open)", "message": "", "memory": "",
-            "goal_md": "", "subgoal": "", "focus": "", "focus_check": "", "goal_adjust": "none", "_parse_failed": True}
+            "goal_md": "", "subgoal": "", "focus": "", "focus_check": "", "goal_adjust": "none", "commit": "no",
+            "commit_message": "", "_parse_failed": True}
 
 
 # ---------------------------------------------------------------- actions
@@ -1138,6 +1150,257 @@ def _trouble_signals(response: str, had_tools: bool, mem_changed: bool | None, f
     return sig
 
 
+# ---------------------------------------------------------------- git checkpoints and commits
+# Every /goal turn the plugin (not the model) snapshots the project's working tree into a side ref under
+# CHECKPOINT_NS, so a bad turn can be rolled back whatever the review decided. The supervisor only decides when the
+# snapshots since the last commit become one commit on the branch ("commit": yes | wip | no); GIT_FORCE_TURNS
+# snapshots or GIT_FORCE_LINES changed lines commit without asking it, so a supervisor that keeps saying "no" can't
+# let work pile up. A failed, skipped or timed-out review still gets the snapshot and the hard cap. The model never
+# runs git: staging is the deny list below, commits run the repo's hooks (never --no-verify), never land on
+# main/master/the remote's default branch or a detached HEAD (a goal/<date> branch is created first), and nothing
+# is pushed. Rollback to a turn: git restore --source=<checkpoint ref> -- <paths> (git for-each-ref CHECKPOINT_NS).
+GIT_ENABLED = os.environ.get("GOAL_SUPERVISOR_GIT", "1") != "0"
+GIT_FORCE_TURNS = int(os.environ.get("GOAL_SUPERVISOR_GIT_FORCE_TURNS", "5"))    # snapshots since the last commit
+GIT_FORCE_LINES = int(os.environ.get("GOAL_SUPERVISOR_GIT_FORCE_LINES", "300"))  # lines changed since the last commit
+GIT_MAX_FILE_BYTES = 5 * 1024 * 1024    # bigger files (dumps, binaries, models) are left out and listed
+GIT_CHECKPOINT_KEEP_DAYS = 14
+GIT_TIMEOUT = 60                        # per git command; commit hooks run inside it
+CHECKPOINT_NS = "refs/goal-checkpoints"
+_PROTECTED_BRANCHES = {"main", "master"}
+# Never staged, on any project; goal-supervisor.json "commit_exclude" adds globs. A pattern with a "/" matches the
+# repo-relative path, else the file name. *.sops.* files are staged only when they carry SOPS metadata.
+_GIT_DENY = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
+             "credentials*.json", "*.kdbx", "*.tfstate", "*.tfstate.*", "*.tfvars", ".claude/settings.local.json"]
+_SOPS_META_RE = re.compile(r'(?m)^sops:|"sops"\s*:|ENC\[')
+
+
+def _project_config() -> dict:
+    """goal-supervisor.json in the work agent's cwd (also holds "reserved"); {} when absent or unreadable."""
+    try:
+        cfg = json.loads((_project_dir() / "goal-supervisor.json").read_text(encoding="utf-8"))
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def _git(root: Path, *args, input: str | None = None, env: dict | None = None, check: bool = True) -> str:
+    e = {**os.environ, "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0", **(env or {})}
+    p = subprocess.run(["git", "-C", str(root), *args], input=input, env=e, capture_output=True, text=True,
+                       timeout=GIT_TIMEOUT, stdin=None if input is not None else subprocess.DEVNULL)
+    if check and p.returncode != 0:
+        raise RuntimeError(f"git {args[0]}: {(p.stderr or p.stdout).strip()[:400] or f'exit {p.returncode}'}")
+    return p.stdout
+
+
+def _git_root(cwd: Path) -> Path | None:
+    """The repo holding cwd, if it has at least one commit; else None (the git step is skipped)."""
+    if not shutil.which("git"):
+        return None
+    try:
+        root = Path(_git(cwd, "rev-parse", "--show-toplevel").strip())
+        _git(root, "rev-parse", "--verify", "-q", "HEAD")
+        return root
+    except Exception:
+        return None
+
+
+def _git_deny_reason(root: Path, rel: str, extra: list) -> str | None:
+    name = os.path.basename(rel)
+    for pat in _GIT_DENY + extra:
+        if fnmatch.fnmatch(rel if "/" in pat else name, pat):
+            return f"matches {pat}"
+    p = root / rel
+    try:
+        if p.is_symlink() or not p.is_file():
+            return None   # a symlink is stored as its target path; a deletion is always staged
+        size = p.stat().st_size
+        if size > GIT_MAX_FILE_BYTES:
+            return f"{size / 1048576:.1f} MiB, over the {GIT_MAX_FILE_BYTES // 1048576} MiB limit"
+        if ".sops." in name and not _SOPS_META_RE.search(p.read_bytes()[: 1 << 20].decode("utf-8", "replace")):
+            return "a SOPS file without SOPS metadata (plaintext?)"
+    except OSError as exc:
+        return f"unreadable ({exc.strerror})"
+    return None
+
+
+def _git_index(root: Path) -> dict:
+    """A private index per repo, so neither the agent's nor the user's staging is touched."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    return {"GIT_INDEX_FILE": str(STATE_DIR / f"git-index-{hashlib.sha1(str(root).encode()).hexdigest()[:12]}")}
+
+
+def _git_snapshot(root: Path, scope: str, extra_deny: list) -> tuple[str, str, str, list]:
+    """(HEAD, HEAD's tree, snapshot tree, skipped) for the changes under scope, deny list applied before staging
+    (a denied or oversized file is never written into the object store)."""
+    head = _git(root, "rev-parse", "HEAD").strip()
+    head_tree = _git(root, "rev-parse", "HEAD^{tree}").strip()
+    raw = _git(root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", scope or ".")
+    subs = set(_git(root, "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$",
+                    check=False).split()[1::2]) if (root / ".gitmodules").exists() else set()
+    paths, skipped = [], []
+    for entry in filter(None, raw.split("\0")):
+        rel = entry[3:]
+        if rel.endswith("/") or rel in subs:
+            skipped.append((rel, "a submodule or nested repository"))
+            continue
+        why = _git_deny_reason(root, rel, extra_deny)
+        if why:
+            skipped.append((rel, why))
+        else:
+            paths.append(rel)
+    if not paths:
+        return head, head_tree, head_tree, skipped
+    env = _git_index(root)
+    _git(root, "read-tree", head, env=env)
+    _git(root, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", input="\0".join(paths), env=env)
+    return head, head_tree, _git(root, "write-tree", env=env).strip(), skipped
+
+
+def _git_checkpoints(root: Path) -> list:
+    out = _git(root, "for-each-ref", "--sort=committerdate",
+               "--format=%(objectname) %(tree) %(parent) %(committerdate:unix) %(refname)", CHECKPOINT_NS)
+    cps = []
+    for line in out.splitlines():
+        parts = line.split(" ", 4)
+        if len(parts) == 5:
+            cps.append({"sha": parts[0], "tree": parts[1], "parent": parts[2], "ts": int(parts[3] or 0),
+                        "ref": parts[4]})
+    return cps
+
+
+def _ref_safe(s) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(s or "session")).strip(".-")[:80] or "session"
+
+
+def _git_checkpoint(cwd: Path, session_id, turn: int, summary: str) -> dict | None:
+    """Snapshot this turn's tree under CHECKPOINT_NS (when it changed) and describe the changes since HEAD.
+    None when the git step is off, cwd isn't in a repo with a commit, or git fails (logged; the review goes on)."""
+    cfg = _project_config()
+    if not GIT_ENABLED or cfg.get("git") is False:
+        return None
+    root = _git_root(cwd)
+    if root is None:
+        return None
+    try:
+        scope = os.path.relpath(cwd.resolve(), root.resolve())
+        scope = "" if scope == "." or scope.startswith("..") else scope
+        extra = [str(g) for g in (cfg.get("commit_exclude") or [])]
+        head, head_tree, tree, skipped = _git_snapshot(root, scope, extra)
+        since = [c for c in _git_checkpoints(root) if c["parent"] == head]
+        if tree != head_tree and (not since or since[-1]["tree"] != tree):
+            msg = (f"goal checkpoint: turn {turn}\n\n{_clip(summary or '', 1500)}\n\n"
+                   f"Goal-Session: {session_id}")
+            sha = _git(root, "commit-tree", tree, "-p", head, "-F", "-", input=msg).strip()
+            ref = f"{CHECKPOINT_NS}/{_ref_safe(session_id)}/{int(time.time())}-t{int(turn or 0):04d}"
+            _git(root, "update-ref", ref, sha)
+            since.append({"sha": sha, "tree": tree, "parent": head, "ts": int(time.time()), "ref": ref})
+        changed = tree != head_tree
+        short = _git(root, "diff", "--shortstat", head_tree, tree) if changed else ""
+        cp = {"root": root, "head": head, "tree": tree, "changed": changed, "since": len(since) if changed else 0,
+              "lines": sum(int(n) for n in re.findall(r"(\d+) (?:insertion|deletion)", short)),
+              "stat": _git(root, "diff", "--stat=100", "--stat-count=40", head_tree, tree) if changed else "",
+              "skipped": skipped, "session": session_id,
+              "branch": _git(root, "symbolic-ref", "-q", "--short", "HEAD", check=False).strip() or None,
+              "last": _git(root, "log", "-1", "--format=%h %s (%cr)").strip(),
+              "force_turns": int(cfg.get("commit_force_turns") or GIT_FORCE_TURNS),
+              "force_lines": int(cfg.get("commit_force_lines") or GIT_FORCE_LINES)}
+        if skipped:
+            _log({"git": "skipped", "paths": [f"{p} ({why})" for p, why in skipped[:30]]})
+        return cp
+    except Exception as exc:
+        logger.warning("goal-supervisor: git checkpoint failed", exc_info=True)
+        _log({"git": "checkpoint_failed", "error": _clip(str(exc), 400)})
+        return None
+
+
+def _git_block(cp: dict | None) -> str:
+    if not cp:
+        return ""
+    branch = cp["branch"] or "(detached HEAD)"
+    text = (f"\n## Git (the plugin snapshots the tree every turn; you decide when the snapshots become a commit)\n"
+            f"Branch: {branch}. Last commit: {cp['last']}\n")
+    if not cp["changed"]:
+        return text + "No uncommitted changes in the project: set \"commit\" to \"no\".\n"
+    text += (f"Turns with changes since the last commit: {cp['since']}; lines changed: {cp['lines']}. At "
+             f"{cp['force_turns']} turns or {cp['force_lines']} lines the plugin commits without you, as wip unless "
+             f"you said yes.\nChanged since the last commit:\n{_clip(cp['stat'], 3000)}")
+    if cp["skipped"]:
+        text += "Left out of commits by the plugin (never stage these): " + "; ".join(
+            f"{p} ({why})" for p, why in cp["skipped"][:15]) + "\n"
+    return text
+
+
+def _git_default_branch(root: Path) -> str | None:
+    ref = _git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", check=False).strip()
+    return ref.split("/", 1)[1] if "/" in ref else None
+
+
+def _git_commit_message(cp: dict | None, result: dict | None) -> tuple[str | None, str]:
+    """(message, why) when the changes since the last commit should become a commit now, else (None, "")."""
+    if not cp or not cp["changed"]:
+        return None, ""
+    verdict = (result or {}).get("commit", "no")
+    forced = cp["since"] >= cp["force_turns"] or cp["lines"] >= cp["force_lines"]
+    if verdict == "no" and not forced:
+        return None, ""
+    why = (f"supervisor: {verdict}" if verdict != "no" else
+           f"hard cap: {cp['since']} turns / {cp['lines']} lines since the last commit")
+    msg = ((result or {}).get("commit_message") or "").strip() or \
+        f"goal progress: {cp['since']} turn(s), {cp['lines']} lines changed"
+    subject, _, body = msg.partition("\n")
+    subject = " ".join(subject.split())[:72]
+    if verdict != "yes" and not subject.lower().startswith("wip"):
+        subject = "wip: " + subject
+    return subject + (f"\n\n{body.strip()}" if body.strip() else ""), why
+
+
+def _git_commit(cp: dict, message: str, why: str) -> str | None:
+    """Commit the turn's snapshot (the private index) on a non-default branch with the repo's hooks; then re-sync
+    the real index for the committed paths and prune old checkpoints. Returns "<sha> on <branch>" or None."""
+    root = cp["root"]
+    try:
+        if _git(root, "rev-parse", "HEAD").strip() != cp["head"]:
+            _log({"git": "commit_skipped", "reason": "HEAD moved during the review"})
+            return None
+        branch = cp["branch"]
+        if branch is None or branch in _PROTECTED_BRANCHES or branch == _git_default_branch(root):
+            base_name = f"goal/{time.strftime('%Y%m%d-%H%M%S')}"
+            branch, n = base_name, 1
+            while _git(root, "rev-parse", "-q", "--verify", f"refs/heads/{branch}", check=False).strip():
+                n += 1
+                branch = f"{base_name}-{n}"
+            _git(root, "switch", "-q", "-c", branch)   # keeps the working tree and the real index as they are
+        trailer = (f"\n\nGoal-Session: {cp['session']}\nGoal-Checkpoints: {cp['since']}\n"
+                   f"Committed-By: hermes goal-supervisor ({why})")
+        _git(root, "commit", "-q", "-F", "-", input=message + trailer, env=_git_index(root))
+        new_head = _git(root, "rev-parse", "HEAD").strip()
+        paths = _git(root, "diff", "--name-only", "-z", "--no-renames", cp["head"], new_head)
+        if paths.strip("\0"):
+            _git(root, "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", input=paths)
+        cutoff = time.time() - GIT_CHECKPOINT_KEEP_DAYS * 86400
+        for c in _git_checkpoints(root):
+            if c["ts"] < cutoff:
+                _git(root, "update-ref", "-d", c["ref"], check=False)
+        done = f"{new_head[:8]} on {branch}"
+        _log({"git": "commit", "commit": done, "why": why, "subject": message.splitlines()[0],
+              "checkpoints": cp["since"], "lines": cp["lines"]})
+        return done
+    except Exception as exc:
+        logger.warning("goal-supervisor: git commit failed", exc_info=True)
+        _log({"git": "commit_failed", "why": why, "error": _clip(str(exc), 600)})
+        _say(f"⚠  Supervisor: git commit failed ({_clip(str(exc), 200)}); the turn snapshots are kept under "
+             f"{CHECKPOINT_NS}.")
+        return None
+
+
+def _git_apply(cp: dict | None, result: dict | None) -> None:
+    message, why = _git_commit_message(cp, result)
+    if message:
+        done = _git_commit(cp, message, why)
+        if done:
+            _say(f"📦 Supervisor committed {done} ({why}): {_clip(message.splitlines()[0], 120)}")
+
+
 # ---------------------------------------------------------------- hook
 def _make_hook(ctx):
     def on_post_llm_call(session_id=None, user_message=None, assistant_response=None,
@@ -1168,6 +1431,8 @@ def _make_hook(ctx):
         _state["reviewed"].add(goal_key)   # turn 1 is over: later turns get the supervisor's focus, not the brief
         cwd = Path(os.environ.get("TERMINAL_CWD") or os.getcwd())
         base = {"session": session_id, "turns_used": state.turns_used}
+        # Before the review, so every turn is snapshotted even when the review is skipped, fails or times out.
+        cp = _git_checkpoint(cwd, session_id, state.turns_used, assistant_response)
 
         history = list(conversation_history or [])
         had_tools = "(no tool calls this turn)" not in _turn_trace(history)
@@ -1193,6 +1458,7 @@ def _make_hook(ctx):
                              "memory_changed": mem_changed})
                 _say(f"✓ Supervisor: clean turn, review skipped (thinking session, "
                      f"{_state['skipped_in_row']}/{THINKING_REVIEW_EVERY} before a routine review).")
+                _git_apply(cp, None)   # the hard cap still commits
                 return
             _state["skipped_in_row"] = 0
             _say("👁  Supervisor reviewing this turn: " + ("; ".join(trouble) if trouble else
@@ -1200,14 +1466,16 @@ def _make_hook(ctx):
         else:
             _say("👁  Supervisor reviewing this turn…")
         try:
-            prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed, focus, forced)
+            prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed, focus, forced, cp)
             result = _run_supervisor(prompt, cwd, model)
         except subprocess.TimeoutExpired:
             _say("   Supervisor timed out; leaving it to the goal judge.")
             _fail_open(cli, mgr, base, f"supervisor timed out after {SUPERVISOR_TIMEOUT}s (fail-open)")
+            _git_apply(cp, None)
             return
         except Exception as exc:
             _fail_open(cli, mgr, base, f"supervisor error (fail-open): {exc}")
+            _git_apply(cp, None)
             return
 
         decision, reason, message = result["decision"], result["reason"], result["message"]
@@ -1297,7 +1565,8 @@ def _make_hook(ctx):
                      "parse_failed": result.get("_parse_failed", False), "exit": result.get("_exit"),
                      "memory_changed": mem_changed, "turns_without_memory": _state["turns_without_memory"],
                      "goal_adjust": adjust, "focus": _clip(new_task, 300) or None, "forced_end": bool(forced),
-                     "secs": round(time.monotonic() - t0, 1)})
+                     "commit": result.get("commit", "no"), "secs": round(time.monotonic() - t0, 1)})
+        _git_apply(cp, result)
         with _lock:
             _state["recent"].append(f"turn {state.turns_used}: {decision} — {_clip(reason, 200)}")
             if decision == "steer" and not had_tools:
@@ -1363,6 +1632,8 @@ def _make_command():
                 f"Reviews failed open in a row: {_state['consecutive_failopen']} (escalates at {MAX_CONSECUTIVE_FAILOPEN})\n"
                 f"Thinking sessions: clean turns skipped in a row: {_state['skipped_in_row']} "
                 f"(routine review after {THINKING_REVIEW_EVERY})\n"
+                f"Git: {'on' if GIT_ENABLED else 'off (GOAL_SUPERVISOR_GIT=0)'}: snapshot every turn, commit on "
+                f"the review's say or at {GIT_FORCE_TURNS} turns / {GIT_FORCE_LINES} lines\n"
                 f"Turn focus: {_clip(_state['focus']['task'], 300) + ' (turns: ' + str(_state['focus'].get('turns', 0)) + ')' if _state.get('focus') else '(none)'}\n"
                 f"{recent}\nLog: {LOG_FILE}\nEscalations: {ESCALATIONS_FILE}\nUsage: /supervisor [on|off|status]")
     return handle

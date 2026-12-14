@@ -851,10 +851,43 @@ History and the restore-test numbers:
   |---|---|
   | `hermes plugins list` | `goal-supervisor` `enabled`, source `user` |
   | `/supervisor status` inside `hermes` | `Goal supervisor: ON (profile 'supervisor', timeout 240s)`, and `Reviews failed open in a row: 0 (escalates at 3)` after a finished review |
+  **Git: a snapshot every turn, a commit when the review says so.** When the
+  work agent's directory is in a git repository with at least one commit,
+  the plugin snapshots the project's changed files after every `/goal`
+  turn, before the review, as a commit object off `HEAD` under
+  `refs/goal-checkpoints/<session>/`. It builds it in a private index, so
+  neither the branch nor anyone's staging moves. The review's `commit`
+  field (`yes`, `wip`, `no`) decides when the snapshots since the last
+  commit become one commit on the branch, with the review's
+  `commit_message`. Five snapshots or 300 changed lines since the last
+  commit commit without it, as `wip:`; that also covers skipped, failed
+  and timed-out reviews. Why the split: a missed commit loses a rollback
+  point, an extra one costs a squash, so the snapshot is unconditional and
+  the model only shapes history. The model never runs git, and the plugin:
+  - leaves out `.env*`, keys and certificates, `credentials*.json`,
+    Terraform state and `*.tfvars`, `.claude/settings.local.json`, any
+    `*.sops.*` file without SOPS metadata, files over 5 MiB, submodules and
+    nested repositories, and lists them in the review prompt and the log
+    (a project adds globs with `commit_exclude` in `goal-supervisor.json`);
+  - commits with the repository's hooks, never `--no-verify`: a failing
+    hook keeps the snapshots and logs `commit_failed`;
+  - never commits on `main`, `master`, the remote's default branch or a
+    detached `HEAD`: it creates `goal/<date-time>` first and stays there;
+  - never pushes, merges or rewrites history, which stay the user's;
+  - deletes snapshots older than 14 days at each commit.
+
+  Roll a file back to a turn with `git restore --source=<ref> -- <path>`
+  (`git for-each-ref refs/goal-checkpoints` lists one ref per turn that
+  changed something). `GOAL_SUPERVISOR_GIT=0` turns it off everywhere,
+  `"git": false` in a project's `goal-supervisor.json` for that project,
+  and `commit_force_turns` / `commit_force_lines` there change the caps.
+
 
   > ⚠️ **The "ask, don't guess" rules hold only where someone can answer.**
   > With no user (`hermes chat -q`, cron), `clarify` returns "not available"
   > and Qwen proceeds on a guess regardless of `coding_instructions`; one test
+  | After `/goal` turns that edited files, in that repository: `git for-each-ref refs/goal-checkpoints` | one ref per turn that changed something |
+  | `grep '"git"' ~/.hermes/goal-supervisor/log.jsonl \| tail` | `"git": "commit"` lines on a `goal/…` or work branch, never `main`; no `commit_failed` |
   > raised `qwen3.8-27b-agent` to a context that cannot load. Use those modes for
   > questions, not edits.
 
