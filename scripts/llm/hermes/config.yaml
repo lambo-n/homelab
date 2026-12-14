@@ -205,6 +205,13 @@ agent:
       If clarify is unavailable, stop: put the question in your reply and end
       the turn. Don't guess, and don't edit anything.
     - >-
+      During a /goal loop, which in-plan lead or approach to pursue next is the
+      supervisor's call, not the user's: don't use clarify to ask it. End the
+      turn stating the options and the one you recommend, and let the supervisor
+      pick. Use clarify only for genuine ambiguity in the request or a
+      user-reserved decision (sign-in/credentials, sudo, or something
+      destructive or outward-facing).
+    - >-
       Do only what was asked. List anything related you noticed as a
       suggestion; don't implement it.
     - >-

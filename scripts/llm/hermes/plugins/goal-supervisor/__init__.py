@@ -633,6 +633,20 @@ def _args_dict(args) -> dict:
         return {}
 
 
+def _clarify_choices(a: dict) -> list:
+    """The offered actions in a clarify call (the decision itself), not the question's context preamble."""
+    out = []
+    for q in a.get("questions") or []:
+        if not isinstance(q, dict):
+            continue
+        for c in q.get("choices") or q.get("options") or []:
+            if isinstance(c, dict):
+                out.append(" ".join(str(c.get(k, "")) for k in ("label", "description", "value")))
+            else:
+                out.append(str(c))
+    return out
+
+
 def _large_read_clamp(args: dict) -> int | None:
     """Limit to impose on a read_file of a large file with no (or too big a) limit, else None.
     Clamping instead of blocking: a blocked call gives a weak local model nothing new, so it re-sends
@@ -938,6 +952,21 @@ def _make_pre_tool_call(ctx):
         a = _args_dict(args)
         if _turn.get("interrupted"):
             return {"action": "block", "message": "[Supervisor guard] Turn is being stopped; no more tool calls."}
+        if tool_name == "clarify" and _goal_active(ctx):
+            # The agent uses clarify mid-turn to ask the user directly, which bypasses the supervisor. During a
+            # goal loop, picking the next in-plan lead/approach is the supervisor's job: block a directional
+            # clarify and make the agent end the turn so the review sets the focus. A clarify whose OWN CHOICES
+            # name a user-reserved action (sign-in, sudo, destructive) still goes straight to the user.
+            choices = _clarify_choices(a)
+            if not any(_reserved_hit(c) for c in choices):
+                _log({"guard": "clarify_to_supervisor", "choices": _clip(json.dumps(choices), 300)})
+                return _blocked(ctx, _call_key(tool_name, a), tool_name, a, (
+                    "[Supervisor guard] Blocked: during a /goal loop, which in-plan lead or approach to pursue "
+                    "next is the supervisor's decision, not the user's, so don't ask it with clarify. End this "
+                    "turn now with a short reply: list the options you were about to offer and say which one you "
+                    "recommend and why. The supervisor reviews the turn, sets the next step, and asks the user "
+                    "itself if the choice truly needs them. Use clarify only when a choice needs a user-reserved "
+                    "decision (sign-in/credentials, sudo/system changes, or something destructive or outward-facing)."))
         mem_block = _memory_checkpoint_guard(ctx, tool_name, a)
         if mem_block is not None:
             return mem_block
