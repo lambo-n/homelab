@@ -71,3 +71,44 @@ doesn't start the fans at this load, and keeping the host below ~300 W keeps
 them off for interactive use. A Dell redundancy policy of A/B Grid Redundant
 was set throughout; whether it affects the wake point wasn't tested.
 
+
+## 2026-12-14 — PSU fans off at 100 W
+
+`ultra-quiet` at 80 W cost a lot of speed at long context, so the owner
+tried 100 W: `sudo gpu-profile ultra-quiet 100` at 07:12 UTC, then
+interactive Hermes use on `uncensored-4-agent` from 07:13 to 12:51 UTC, one
+session growing from ~130k to 390k tokens of context. Listening at the
+server, the PSU fans never came on.
+
+Host power from the ACPI power meter
+(`node_hwmon_power_average_watt{instance="pve"}`, every 15 s), against the
+80 W run of 13 Dec (13:13–21:16 UTC, same model) on the same meter:
+
+| GPU cap | Samples | Median | p90 | p99 | Max | Above 300 W |
+|---|---|---|---|---|---|---|
+| 80 W | 1,933 | 298 W | 303 W | 309 W | 315 W | 21% |
+| 100 W | 1,435 | 319 W | 327 W | 336 W | 392 W | 62% |
+
+The ACPI meter reads higher than the IPMI input current logged on 13 Dec
+(240–288 W for the 80 W run), so the two aren't comparable; on the ACPI meter
+the host spent most of the 100 W run inside the 288–336 W band where PSU 2
+wakes, and the fans still stayed off.
+
+Generation (`print_timing` in `journalctl -u llama-router`, requests of 100+
+generated tokens, weighted by tokens), by context at the end of the request:
+
+| Context | 80 W | 100 W | 160 W (`quiet`, 13–14 Dec) |
+|---|---|---|---|
+| 0–50k | 28.8 tok/s | 50.3 tok/s | 51.8 tok/s |
+| 100–150k | 16.6 | 27.0 | 42.7 |
+| 150–200k | 13.8 | 23.4 | 37.1 |
+| 200–250k | 11.7 | 20.2 | 33.6 |
+| 250–300k | 9.8 | 17.5 | 30.6 |
+| 300–350k | 8.9 | 15.6 | 28.0 |
+| 350–400k | 7.9 | 14.2 | 25.6 |
+
+A least-squares fit at 100 W over 397 requests gives 18.6 ms per token plus
+0.139 ms per 1,000 tokens in context, against 25 ms + 0.29 ms at 80 W.
+Prompt processing on batches of 1,000+ tokens averaged 236 tok/s.
+
+The owner made 100 W `ultra-quiet`'s default and dropped 80 W.

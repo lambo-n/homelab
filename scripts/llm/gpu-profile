@@ -7,8 +7,8 @@
 # fan jumps past 3,000 RPM; the stock xe driver gives no fan or voltage
 # control. quiet caps power to delay both; normal is stock, since the
 # PSU fans run under sustained load either way and speed is worth more.
-# ultra-quiet is a much lower cap, for finding the host draw below which
-# the PSU fans stay off; its wattage is an argument, saved with it.
+# ultra-quiet is 100 W, a cap that keeps the PSU fans off through hours of
+# interactive use; another wattage can be given and is saved with it.
 # Both settings are runtime-only (lost on a driver reload or VM reboot), so
 # the chosen profile is saved to $STATE and gpu-profile.service reapplies it
 # at boot.
@@ -24,7 +24,7 @@ NORMAL_W=275
 NORMAL_MHZ=2800
 QUIET_W=160
 QUIET_MHZ=2800
-# ultra-quiet: default cap when none is given, and the range accepted.
+# ultra-quiet: 100 W unless another cap is given, and the range accepted.
 # The card idles at ~44 W, so a cap near that starves it; the card may
 # also clamp a low cap, which set_limits catches.
 ULTRA_W=100
@@ -39,8 +39,8 @@ usage() {
 usage: sudo gpu-profile PROFILE
 
   ultra-quiet [W]
-           W watts (default 100), saved with the profile; for
-           finding where the PSU fans stay off, much slower
+           100 W unless W is given, saved with the profile; keeps
+           the PSU fans off, slower at long context
   quiet    160 W: delays the PSU fans, ~16% slower generation
   normal   275 W: stock, full speed; PSU fans run under sustained load
   apply    reapply the saved profile (gpu-profile.service runs this at boot)
