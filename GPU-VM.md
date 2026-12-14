@@ -118,7 +118,7 @@ profile. The profile is independent of the mode: agent-3.8 mode can run quiet.
 |---|---|---|---|
 | `normal` | 275 W | 2,800 MHz | stock, full speed; the PSU fans run under sustained load |
 | `quiet` | 160 W | 2,800 MHz | delays the PSU fans, which still come on under long sustained load; ~16% slower generation than `normal` |
-| `ultra-quiet` | 80 W by default, any 50–275 W | 2,800 MHz | PSU fans stay off under interactive load; for Qwen 4 (A3B) models, not the dense 27B |
+| `ultra-quiet` | 100 W by default, any 50–275 W | 2,800 MHz | PSU fans stay off under interactive load; for Qwen 4 (A3B) models, not the dense 27B |
 
 `normal` is stock rather than a middle cap because no middle cap keeps the
 PSU fans off, and a middle cap only delays them slightly more than stock does.
@@ -145,7 +145,7 @@ to 9.3 tok/s at 120 W, so `ultra-quiet` suits it poorly.
 a step down the caps is one command each, kept across reboots:
 
 ```bash
-sudo gpu-profile ultra-quiet 100
+sudo gpu-profile ultra-quiet 80
 ```
 ```bash
 sudo gpu-profile quiet

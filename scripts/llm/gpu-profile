@@ -27,7 +27,7 @@ QUIET_MHZ=2800
 # ultra-quiet: default cap when none is given, and the range accepted.
 # The card idles at ~44 W, so a cap near that starves it; the card may
 # also clamp a low cap, which set_limits catches.
-ULTRA_W=80
+ULTRA_W=100
 ULTRA_MHZ=2800
 ULTRA_MIN_W=50
 ULTRA_MAX_W=$NORMAL_W
@@ -39,7 +39,7 @@ usage() {
 usage: sudo gpu-profile PROFILE
 
   ultra-quiet [W]
-           W watts (default 80), saved with the profile; for
+           W watts (default 100), saved with the profile; for
            finding where the PSU fans stay off, much slower
   quiet    160 W: delays the PSU fans, ~16% slower generation
   normal   275 W: stock, full speed; PSU fans run under sustained load
