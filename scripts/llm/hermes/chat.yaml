@@ -1,0 +1,12 @@
+# Overlay for the chat profile (install.sh): merged last, over config.yaml
+# alone (no MCP servers, no goal-supervisor). Mappings merge, scalars replace.
+
+model:
+  # General chat: Qwen3.6-35B-A3B beside fast and whisper, so it loads without
+  # stopping anything.
+  default: chat
+  # Thinking on: the preset follows the Qwen3.6 card's thinking mode for
+  # general tasks (models.ini [chat]), with its thinking-mode sampling.
+  provider: llama-think
+  # Equals the preset's ctx-size in models.ini.
+  context_length: 262144

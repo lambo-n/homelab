@@ -540,9 +540,10 @@ History and the restore-test numbers:
   Claude Code is not used against these models: its per-turn prompt is too
   heavy for a 27B model on this card ([`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#claude-code-wrapper-retired-2026-10-14)).
 - **Agent: Hermes Agent** (v2026.9.24, `~/.local/bin/hermes`), against
-  `qwen3.8-27b-agent` by default (`llm-autoswitch` makes room for it), or `heretic-3.8`
-  beside `fast` with `hermes -m heretic-3.8` (no mode switch, 65,536 context),
-  or `hermes -m heretic-3.8-agent` after `sudo llm-mode heretic-3.8` (196,608).
+  `qwen4-35b-agent` with thinking on at effort `high` by default
+  (`llm-autoswitch` makes room for it). Named profiles carry the other
+  setups (*Profiles* below), and any preset still works with `-m`, e.g.
+  `hermes -m heretic-3.8` beside `fast` (no mode switch, 65,536 context).
   It edits with its own `patch`
   tool and keeps memory and full session history in `~/.hermes`. Runs as `dev`
   on the dev VM, where `~/.hermes` is a separate 20 GiB disk
@@ -576,21 +577,28 @@ History and the restore-test numbers:
     off: each one is another full-context request on the single slot
     ([`background-review-compression-toggle.patch`](scripts/llm/hermes/patches/background-review-compression-toggle.patch)
     adds `auxiliary.background_review.compression_enabled` for when it's on);
-  - each preset's window: `model.context_length` (163,840) for the default,
+  - each preset's window: `model.context_length` (507,904) for the default,
     `providers.llama.models.<preset>.context_length` for any other. Without
     the entry Hermes takes `heretic-3.8` as 256,000 and never compacts before
     the server's 65,536 overflows. Each must equal `ctx-size` in `models.ini`;
-  - compaction at 75% of each preset's window, with no absolute cap
-    (`compression.threshold_tokens: null`; Hermes' default cap is 256,000):
-    ~123k on `qwen3.8-27b-agent`, ~147k on `heretic-3.8-agent` and
-    `uncensored-4`, ~381k on `qwen4-35b-agent`, ~405k on
-    `uncensored-4-agent`. Hermes floors the ratio at 0.75 below 512K
-    windows, so only `uncensored-4-agent` could take a lower value from
-    `compression.model_thresholds`. The summariser reads at most ~40k tokens
+  - compaction at the lower of 75% of each preset's window and 350,000
+    tokens (`compression.threshold_tokens`; Hermes' default cap is
+    256,000): ~123k on `qwen3.8-27b-agent`, ~147k on `heretic-3.8-agent`
+    and `uncensored-4`, ~196k on `chat`, and 350k on `qwen4-35b-agent`
+    and `uncensored-4-agent`, whose 75% would be 381k and 405k. The cap
+    applies after Hermes' 0.75 floor for windows under 512K, which a
+    per-model ratio can't go below. 350k is sized to the longest sessions in
+    use and sits near Claude Code's autocompact; the rest of those windows is
+    headroom for the compaction request itself and for a large tool result.
+    Qwen 4's quality between ~256k (the lower of its reported native
+    windows) and 350k is unmeasured, so degraded turns late in a long
+    session are the first thing to check. The summariser reads at most ~40k tokens
     (160,000 chars) of the region it compacts, sampled evenly, so a later
     compaction leans more on its anchor index and `session_search`.
-    Tool-output pruning with no model call (`proactive_prune_tokens: 48000`)
-    runs before it. On the 65,536 presets the 64,000 minimum makes the
+    Tool-output pruning with no model call is off
+    (`proactive_prune_tokens: 0`): it rewrites old tool results, so
+    llama-server reads the whole history again, ~17 min at ~380k on
+    `uncensored-4-agent`. On the 65,536 presets the 64,000 minimum makes the
     trigger 55,705 (85%);
   - the API key from `LLAMA_API_KEY` in `~/.hermes/.env` (`key_env`), which
     `install.sh` copies from `~/.config/llama/api-key`; not `key_cmd`, which
@@ -607,7 +615,7 @@ History and the restore-test numbers:
     `extra_body` instead (⚠️ below);
   - 1,800 s without a streamed token before Hermes drops a request
     (`agent.local_stream_stale_timeout`, default 900), so re-reading a long
-    history on a slow card (`ultra-quiet`: ~27 min for 405k) isn't cut off.
+    history on a slow card (`ultra-quiet`: ~23 min for 350k) isn't cut off.
     It applies to every provider: Hermes runs a named provider as `custom`
     and looks per-provider timeouts up under that id, so
     `providers.<name>.request_timeout_seconds` is ignored;
@@ -675,11 +683,12 @@ History and the restore-test numbers:
     shows `<bound method …>`;
   - `verify_on_stop: false`: its nudges withheld replies and injected
     "[response interrupted]" markers mid-run;
-  - `reasoning_overrides` with effort `"off"` for `uncensored-4` and
-    `uncensored-4-agent`. Hermes sends `reasoning_effort: medium` by
-    default, and that GGUF's own template takes only `xhigh`/`high`/`low`/`off`
-    (only `off` with thinking disabled); anything else is a 400 on the first
-    request. For the same reason no side task uses `reasoning_effort: none`;
+  - `reasoning_effort: high` globally, and `reasoning_overrides` with effort
+    `"off"` for `uncensored-4` and `uncensored-4-agent`. Hermes sends
+    `reasoning_effort: medium` by default, and that GGUF's own template takes
+    only `xhigh`/`high`/`low`/`off` (only `off` with thinking disabled);
+    anything else is a 400 on the first request. For the same reason no side
+    task uses `reasoning_effort: none`;
   - a dangerous-command prompt waits for an answer (`approvals.timeout:
     31536000`, a year, the most Hermes accepts) instead of denying after
     300 s, so a `/goal` run stays parked on it;
@@ -727,9 +736,36 @@ History and the restore-test numbers:
     the project tree is edited as a file, never in Studio, because Rojo
     syncs files into Studio and not back.
 
-  **REA on the default profile.** Where the `rea` CLI and Ghidra exist,
+  **Profiles.** `install.sh` writes four more profiles on every machine,
+  each `config.yaml` with its own overlay merged last, so changing a
+  profile's model is one edit in that file. `hermes profile use <name>`
+  makes bare `hermes` run one, and `hermes profile use default` switches
+  back. Like every profile each has its own memory and sessions, so a
+  session resumes only in the profile that started it.
+
+  | Profile | Start with | Preset, thinking | Extras |
+  |---|---|---|---|
+  | default | `hermes` | `qwen4-35b-agent`, on (`llama-think`, effort `high`) | MCP overlays, goal-supervisor |
+  | heretic | `heretic` | `uncensored-4-agent`, on (effort `high`): [`heretic.yaml`](scripts/llm/hermes/heretic.yaml) | MCP overlays, goal-supervisor |
+  | dense | `dense` | `qwen3.8-27b-agent`, off: [`dense.yaml`](scripts/llm/hermes/dense.yaml). A dense Qwen 4 takes its place there | MCP overlays, goal-supervisor |
+  | chat | `hermes -p chat` | `chat` (Qwen3.6-35B-A3B beside `fast`), on: [`chat.yaml`](scripts/llm/hermes/chat.yaml) | none |
+  | humanizer | `humanizer` | `qwen4-35b` beside `fast`, off: [`humanizer.yaml`](scripts/llm/hermes/humanizer/humanizer.yaml) | none; its own [`SOUL.md`](scripts/llm/hermes/humanizer/SOUL.md) |
+
+  - **`chat` has no wrapper command**: `/usr/bin/chat` is ppp's dialer,
+    which a `~/.local/bin/chat` would shadow.
+  - **`humanizer`'s model only drives `humanize`** through the humanizer
+    skill. The humanizer model itself has 8,192 tokens and no tools, under
+    Hermes' 64,000 floor, so it can't be the profile's model. Its `SOUL.md`
+    forbids rewriting the text itself, since anything the agent writes reads
+    as AI again. The driver is a preset that runs beside `fast`: each
+    `humanize` run loads the humanizer preset, evicting the driver, and a
+    solo driver would also make `llm-autoswitch` stop and restart `fast`
+    every run. Qwen 4's template takes only `off` with thinking disabled, so
+    the overlay sets that per-model effort for `qwen4-35b`.
+
+  **REA on the default and `heretic` profiles.** Where the `rea` CLI and Ghidra exist,
   `install.sh` also merges [`rea.yaml`](scripts/llm/hermes/rea.yaml) into
-  the default profile. It adds REA's MCP
+  those profiles. It adds REA's MCP
   server for reverse engineering with Ghidra (and JADX for APKs, where its jar
   is in `~/.hermes/cache`), with an 1,800 s tool timeout because Ghidra's
   first analysis of a large stripped binary takes well over 5 min. It also adds
@@ -739,12 +775,12 @@ History and the restore-test numbers:
   `~/.npm-global/bin/rea`), `GHIDRA_INSTALL_DIR` (`/opt/ghidra`) and
   `REA_JAVA_HOME` (`/usr/lib/jvm/java-25-openjdk`: Ghidra 12.2 needs Java 25).
 
-  **MK on the default profile.** Where `~/.local/bin/mk-0` exists (the
+  **MK on the default and `heretic` profiles.** Where `~/.local/bin/mk-0` exists (the
   wrapper the MK installer generates, per machine), `install.sh` merges
   [`mk.yaml`](scripts/llm/hermes/mk.yaml): MK's MCP server, which runs Luau
   scripts in a live Roblox client.
 
-  **GhidraMCP on the default profile.** Where
+  **GhidraMCP on the default and `heretic` profiles.** Where
   `~/.local/bin/bridge-mcp-ghidra` exists (the bethington/ghidra-mcp bridge,
   a uv tool, per machine), `install.sh` merges
   [`ghidra-mcp.yaml`](scripts/llm/hermes/ghidra-mcp.yaml): an MCP server that
@@ -757,7 +793,7 @@ History and the restore-test numbers:
   (`roblox-studio [include only: …]`, 16 names). The tools reach Studio only
   while Studio is open with the MCP plugin.
 
-  **goal-supervisor on the default profile.** `install.sh` copies the
+  **goal-supervisor on the default and `heretic` profiles.** `install.sh` copies the
   [`goal-supervisor`](scripts/llm/hermes/plugins/goal-supervisor/__init__.py)
   plugin into `~/.hermes/plugins/`, enables it with
   [`goal-supervisor.yaml`](scripts/llm/hermes/goal-supervisor.yaml), and
@@ -850,10 +886,44 @@ History and the restore-test numbers:
   upgrade. In a session, `/supervisor off|on|status` switches it; its log is
   `~/.hermes/goal-supervisor/log.jsonl`.
 
+  **Git: a snapshot every turn, a commit when the review says so.** When the
+  work agent's directory is in a git repository with at least one commit,
+  the plugin snapshots the project's changed files after every `/goal`
+  turn, before the review, as a commit object off `HEAD` under
+  `refs/goal-checkpoints/<session>/`. It builds it in a private index, so
+  neither the branch nor anyone's staging moves. The review's `commit`
+  field (`yes`, `wip`, `no`) decides when the snapshots since the last
+  commit become one commit on the branch, with the review's
+  `commit_message`. Five snapshots or 300 changed lines since the last
+  commit commit without it, as `wip:`; that also covers skipped, failed
+  and timed-out reviews. Why the split: a missed commit loses a rollback
+  point, an extra one costs a squash, so the snapshot is unconditional and
+  the model only shapes history. The model never runs git, and the plugin:
+  - leaves out `.env*`, keys and certificates, `credentials*.json`,
+    Terraform state and `*.tfvars`, `.claude/settings.local.json`, any
+    `*.sops.*` file without SOPS metadata, files over 5 MiB, submodules and
+    nested repositories, and lists them in the review prompt and the log
+    (a project adds globs with `commit_exclude` in `goal-supervisor.json`);
+  - commits with the repository's hooks, never `--no-verify`: a failing
+    hook keeps the snapshots and logs `commit_failed`;
+  - never commits on `main`, `master`, the remote's default branch or a
+    detached `HEAD`: it creates `goal/<date-time>` first and stays there;
+  - never pushes, merges or rewrites history, which stay the user's;
+  - deletes snapshots older than 14 days at each commit.
+
+  Roll a file back to a turn with `git restore --source=<ref> -- <path>`
+  (`git for-each-ref refs/goal-checkpoints` lists one ref per turn that
+  changed something). `GOAL_SUPERVISOR_GIT=0` turns it off everywhere,
+  `"git": false` in a project's `goal-supervisor.json` for that project,
+  and `commit_force_turns` / `commit_force_lines` there change the caps.
+
   | Check | Healthy |
   |---|---|
-  | `hermes plugins list` | `goal-supervisor` `enabled`, source `user` |
+  | `hermes plugins list` and `heretic plugins list` | `goal-supervisor` `enabled`, source `user` |
+  | `heretic doctor 2>&1 \| grep "auxiliary task routing"` and the banner of `heretic` | routing resolves; the session starts on `uncensored-4-agent` via `llama-think` |
   | `/supervisor status` inside `hermes` | `Goal supervisor: ON (profile 'supervisor', timeout 240s)`, and `Reviews failed open in a row: 0 (escalates at 3)` after a finished review |
+  | After `/goal` turns that edited files, in that repository: `git for-each-ref refs/goal-checkpoints` | one ref per turn that changed something |
+  | `grep '"git"' ~/.hermes/goal-supervisor/log.jsonl \| tail` | `"git": "commit"` lines on a `goal/…` or work branch, never `main`; no `commit_failed` |
 
   > ⚠️ **The "ask, don't guess" rules hold only where someone can answer.**
   > With no user (`hermes chat -q`, cron), `clarify` returns "not available"
@@ -895,9 +965,9 @@ History and the restore-test numbers:
   | Command | Healthy |
   |---|---|
   | `hermes doctor` | `auxiliary task routing resolves: … custom@192.168.50.107`, `Config version up to date (v46)`; only the npm warnings left |
-  | `hermes chat -q "Reply with just OK"`, then on `llm`: `curl -H "Authorization: Bearer …" localhost:8080/slots?model=qwen3.8-27b-agent` | `temperature` 0.7, `top_p` 0.8, `top_k` 20, `presence_penalty` 1.5, `n_ctx` 163840 |
+  | `sudo llm-mode uncensored-4` on `llm`, then `hermes chat -q "Reply with just OK"`, then on `llm`: `curl -H "Authorization: Bearer …" localhost:8080/slots?model=uncensored-4-agent` | `temperature` 0.7, `top_p` 0.8, `top_k` 20, `presence_penalty` 1.5, `n_ctx` 540672 |
   | `hermes -m heretic-3.8 chat -q "Reply with just OK"`, then the same `curl` with `?model=heretic-3.8` | the same sampling, `n_ctx` 65536 |
-  | `grep "API call" ~/.hermes/logs/agent.log` after that session | `model=heretic-3.8`, never `qwen3.8-27b-agent` |
+  | `grep "API call" ~/.hermes/logs/agent.log` after that session | `model=heretic-3.8`, never `uncensored-4-agent` |
   | `sudo llm-mode heretic-3.8` on `llm`, then `hermes -m heretic-3.8-agent chat -q "Reply with just OK"` and the `curl` with `?model=heretic-3.8-agent` | the same sampling, `n_ctx` 196608 |
   | `grep "Context file" ~/.hermes/logs/agent.log` after a session in `~/homelab` | no `blocked` line |
   | In an interactive `hermes` session: `/model heretic-3.8`, then any message | a reply, with no "could not reach" note on the switch |

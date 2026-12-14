@@ -5,7 +5,7 @@
 #
 #   scripts/llm/hermes/install.sh [--config-only]
 #
-# Two profiles, both from config.yaml and SOUL.md:
+# Profiles, all from config.yaml (the default: qwen4-35b-agent, thinking on):
 #   default  ($HERMES_HOME, `hermes`)  plus rea.yaml (REA's MCP server, for
 #            reverse engineering with Ghidra) only where the rea CLI and
 #            Ghidra exist, and mk.yaml (MK's MCP server, Luau in a live
@@ -16,6 +16,16 @@
 #   roblox   (`roblox`, `hermes -p roblox`)  plus roblox.yaml (Roblox Studio's
 #            MCP server with 16 of its tools) and the roblox-studio skill;
 #            only where ~/.local/bin/roblox-studio-mcp exists
+#   heretic, dense  (`heretic` / `dense`, or `hermes -p …`)  the default
+#            profile, overlays and plugin included, plus heretic.yaml
+#            (uncensored-4-agent, thinking on, effort high) or dense.yaml
+#            (qwen3.8-27b-agent, thinking off)
+#   chat     (`hermes -p chat`)  config.yaml plus chat.yaml: the chat preset
+#            with thinking on; no overlays or plugin
+#   humanizer  (`humanizer`, `hermes -p humanizer`)  config.yaml plus
+#            humanizer/humanizer.yaml and humanizer/SOUL.md: drives the
+#            humanize command; no overlays or plugin
+#   `hermes profile use <name>` makes bare `hermes` run one of these
 #   supervisor  (`hermes -p supervisor`)  supervisor/SOUL.md and
 #            supervisor/supervisor.yaml: the reviewer's instructions, which
 #            the goal-supervisor plugin sends with each /goal turn's review
@@ -107,6 +117,10 @@ from ruamel.yaml import YAML
 config, overlay, *sets = sys.argv[1:]
 yaml = YAML()
 yaml.width = 4096
+# Keep "off" quoted: Hermes reads config.yaml with PyYAML (YAML 1.1), where a
+# bare off is the boolean false, and a reasoning_overrides effort of false
+# matches nothing, so the global effort applies instead.
+yaml.preserve_quotes = True
 with open(config) as f:
     base = yaml.load(f)
 with open(overlay) as f:
@@ -140,39 +154,48 @@ PY
 homes=("$HERMES_HOME")
 install_profile "$HERMES_HOME"
 
-if [[ -x $REA_BIN && -d $GHIDRA_DIR ]] && node=$(command -v node); then
-  rea_sets=(
-    "mcp_servers.rea.command=$node"
-    "mcp_servers.rea.args.0=$REA_BIN"
-    "mcp_servers.rea.env.GHIDRA_INSTALL_DIR=$GHIDRA_DIR"
-  )
-  if [[ -d $REA_JAVA_HOME ]]; then
-    rea_sets+=("mcp_servers.rea.env.JAVA_HOME=$REA_JAVA_HOME")
-  else
-    echo "warning: $REA_JAVA_HOME missing; REA's Ghidra runs on the default java" >&2
+# The default profile's extras, also given to heretic: REA, MK and GhidraMCP
+# where each exists, and the goal-supervisor plugin with goal-supervisor.yaml,
+# which enables it.
+default_overlays() {
+  local home=$1
+  if [[ -x $REA_BIN && -d $GHIDRA_DIR ]] && node=$(command -v node); then
+    local rea_sets=(
+      "mcp_servers.rea.command=$node"
+      "mcp_servers.rea.args.0=$REA_BIN"
+      "mcp_servers.rea.env.GHIDRA_INSTALL_DIR=$GHIDRA_DIR"
+    )
+    if [[ -d $REA_JAVA_HOME ]]; then
+      rea_sets+=("mcp_servers.rea.env.JAVA_HOME=$REA_JAVA_HOME")
+    else
+      echo "warning: $REA_JAVA_HOME missing; REA's Ghidra runs on the default java" >&2
+    fi
+    [[ -f $JADX_JAR ]] && rea_sets+=("mcp_servers.rea.env.REA_JADX_MCP_JAR=$JADX_JAR")
+    merge_overlay "$home/config.yaml" "$HERE/rea.yaml" "${rea_sets[@]}"
+    echo "rea.yaml merged into $home (rea: $REA_BIN, Ghidra: $GHIDRA_DIR)"
   fi
-  [[ -f $JADX_JAR ]] && rea_sets+=("mcp_servers.rea.env.REA_JADX_MCP_JAR=$JADX_JAR")
-  merge_overlay "$HERMES_HOME/config.yaml" "$HERE/rea.yaml" "${rea_sets[@]}"
-  echo "rea.yaml merged into $HERMES_HOME (rea: $REA_BIN, Ghidra: $GHIDRA_DIR)"
-fi
 
-if [[ -x $MK_BIN ]]; then
-  merge_overlay "$HERMES_HOME/config.yaml" "$HERE/mk.yaml" "mcp_servers.mk.command=$MK_BIN"
-  echo "mk.yaml merged into $HERMES_HOME (mk: $MK_BIN)"
-fi
+  if [[ -x $MK_BIN ]]; then
+    merge_overlay "$home/config.yaml" "$HERE/mk.yaml" "mcp_servers.mk.command=$MK_BIN"
+    echo "mk.yaml merged into $home (mk: $MK_BIN)"
+  fi
 
-if [[ -x $GHIDRA_MCP_BIN ]]; then
-  merge_overlay "$HERMES_HOME/config.yaml" "$HERE/ghidra-mcp.yaml" \
-    "mcp_servers.ghidra-mcp.command=$GHIDRA_MCP_BIN"
-  echo "ghidra-mcp.yaml merged into $HERMES_HOME (bridge: $GHIDRA_MCP_BIN)"
-fi
+  if [[ -x $GHIDRA_MCP_BIN ]]; then
+    merge_overlay "$home/config.yaml" "$HERE/ghidra-mcp.yaml" \
+      "mcp_servers.ghidra-mcp.command=$GHIDRA_MCP_BIN"
+    echo "ghidra-mcp.yaml merged into $home (bridge: $GHIDRA_MCP_BIN)"
+  fi
 
-# goal-supervisor: the plugin in the default profile, which enables it, and
-# the supervisor profile it runs to review each /goal turn.
-install -d "$HERMES_HOME/plugins/goal-supervisor"
-install -m 644 "$HERE/plugins/goal-supervisor/__init__.py" \
-  "$HERE/plugins/goal-supervisor/plugin.yaml" "$HERMES_HOME/plugins/goal-supervisor/"
-merge_overlay "$HERMES_HOME/config.yaml" "$HERE/goal-supervisor.yaml"
+  install -d "$home/plugins/goal-supervisor"
+  install -m 644 "$HERE/plugins/goal-supervisor/__init__.py" \
+    "$HERE/plugins/goal-supervisor/plugin.yaml" "$home/plugins/goal-supervisor/"
+  merge_overlay "$home/config.yaml" "$HERE/goal-supervisor.yaml"
+}
+
+default_overlays "$HERMES_HOME"
+
+# goal-supervisor: the supervisor profile whose SOUL.md the plugin sends with
+# each /goal turn's review.
 SUPERVISOR_HOME=$HERMES_HOME/profiles/supervisor
 if [[ ! -f $SUPERVISOR_HOME/config.yaml ]]; then
   "$HERMES" profile create supervisor --no-alias --no-skills \
@@ -182,6 +205,40 @@ install_profile "$SUPERVISOR_HOME" "$HERE/supervisor/SOUL.md"
 merge_overlay "$SUPERVISOR_HOME/config.yaml" "$HERE/supervisor/supervisor.yaml"
 homes+=("$SUPERVISOR_HOME")
 echo "goal-supervisor plugin and the supervisor profile installed"
+
+# Model profiles: config.yaml and a SOUL.md, the default profile's overlays
+# and plugin where the profile is an agent, then its own overlay last (model,
+# provider, reasoning). `hermes -p <name>`; `hermes profile use <name>`
+# makes bare `hermes` run it. create runs once per machine and makes a
+# `<name>` wrapper in ~/.local/bin unless told --no-alias.
+#   model_profile NAME OVERLAY SOUL agent|plain alias|--no-alias DESCRIPTION
+model_profile() {
+  local name=$1 overlay=$2 soul=$3 kind=$4 alias=$5 desc=$6
+  local home=$HERMES_HOME/profiles/$name
+  if [[ ! -f $home/config.yaml ]]; then
+    local flags=()
+    [[ $alias == --no-alias ]] && flags+=(--no-alias)
+    "$HERMES" profile create "$name" "${flags[@]}" --description "$desc"
+  fi
+  install_profile "$home" "$soul"
+  [[ $kind == agent ]] && default_overlays "$home"
+  merge_overlay "$home/config.yaml" "$overlay"
+  homes+=("$home")
+  echo "$name profile installed"
+}
+
+# heretic: the uncensored Qwen 4, thinking on at effort high.
+model_profile heretic "$HERE/heretic.yaml" "$HERE/SOUL.md" agent alias \
+  "Coding and reverse-engineering agent on the uncensored Qwen 4 preset with thinking on."
+# dense: Qwen3.8-27B with the card to itself, thinking off.
+model_profile dense "$HERE/dense.yaml" "$HERE/SOUL.md" agent alias \
+  "Coding agent on the dense Qwen3.8-27B with MTP drafting, thinking off."
+# chat: the chat preset beside fast. No wrapper: /usr/bin/chat is ppp's.
+model_profile chat "$HERE/chat.yaml" "$HERE/SOUL.md" plain --no-alias \
+  "General chat on Qwen3.6-35B-A3B with thinking on; no MCP servers or goal supervisor."
+# humanizer: drives the humanize command through the humanizer skill.
+model_profile humanizer "$HERE/humanizer/humanizer.yaml" "$HERE/humanizer/SOUL.md" plain alias \
+  "Runs drafts through the humanizer model with the humanize command; never rewrites text itself."
 
 if [[ -x $STUDIO_MCP ]]; then
   ROBLOX_HOME=$HERMES_HOME/profiles/roblox
