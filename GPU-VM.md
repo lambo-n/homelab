@@ -583,8 +583,10 @@ History and the restore-test numbers:
     `compression.model_thresholds`. The summariser reads at most ~40k tokens
     (160,000 chars) of the region it compacts, sampled evenly, so a later
     compaction leans more on its anchor index and `session_search`.
-    Tool-output pruning with no model call (`proactive_prune_tokens: 48000`)
-    runs before it. On the 65,536 presets the 64,000 minimum makes the
+    Tool-output pruning with no model call is off
+    (`proactive_prune_tokens: 0`): it rewrites old tool results, so
+    llama-server reads the whole history again, ~17 min at ~380k on
+    `uncensored-4-agent`. On the 65,536 presets the 64,000 minimum makes the
     trigger 55,705 (85%);
   - the API key from `LLAMA_API_KEY` in `~/.hermes/.env` (`key_env`), which
     `install.sh` copies from `~/.config/llama/api-key`; not `key_cmd`, which

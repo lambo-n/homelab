@@ -244,8 +244,12 @@ compression:
   # (540,672) can go below the 0.75 floor for windows under 512K; 0.75 ≈ 405k.
   model_thresholds:
     "uncensored-4-agent": 0.75
-  # Deterministic tool-output pruning, no model call, before full compaction.
-  proactive_prune_tokens: 48000
+  # Tool-output pruning with no model call: off. It rewrites old tool results
+  # in place, so llama-server's prompt cache misses and the whole history is
+  # read again. On uncensored-4-agent nothing is reused (cache 0): a ~36k trim
+  # at ~380k cost a ~17 min prefill with no streamed output. Compaction at
+  # the threshold still runs.
+  proactive_prune_tokens: 0
   proactive_prune_min_result_chars: 4000
   min_tail_user_messages: 3
   protect_first_n: 5
