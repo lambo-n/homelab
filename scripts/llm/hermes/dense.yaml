@@ -1,0 +1,15 @@
+# Overlay for the dense profile (install.sh): merged last, over config.yaml
+# and the default profile's overlays. Mappings merge, scalars replace.
+# The dense model for agent work, thinking off. When a dense Qwen 4 arrives,
+# its -agent preset goes here (and in config.yaml's providers.llama.models).
+
+model:
+  # Qwen3.8-27B with the card to itself and MTP drafting (~39 tok/s on code).
+  # llm-autoswitch stops fast for it.
+  default: qwen3.8-27b-agent
+  # Thinking off: Qwen's non-thinking sampling. Its template ignores
+  # reasoning_effort when enable_thinking is false, so the global "high"
+  # needs no per-model override here.
+  provider: llama
+  # Equals the preset's ctx-size in models.ini.
+  context_length: 163840

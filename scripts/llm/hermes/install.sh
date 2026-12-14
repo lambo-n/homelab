@@ -5,7 +5,7 @@
 #
 #   scripts/llm/hermes/install.sh [--config-only]
 #
-# Four profiles, all from config.yaml and SOUL.md:
+# Profiles, all from config.yaml (the default: qwen4-35b-agent, thinking on):
 #   default  ($HERMES_HOME, `hermes`)  plus rea.yaml (REA's MCP server, for
 #            reverse engineering with Ghidra) only where the rea CLI and
 #            Ghidra exist, and mk.yaml (MK's MCP server, Luau in a live
@@ -16,10 +16,16 @@
 #   roblox   (`roblox`, `hermes -p roblox`)  plus roblox.yaml (Roblox Studio's
 #            MCP server with 16 of its tools) and the roblox-studio skill;
 #            only where ~/.local/bin/roblox-studio-mcp exists
-#   heretic  (`heretic`, `hermes -p heretic`)  the default profile, overlays
-#            and plugin included, plus heretic.yaml: uncensored-4-agent on the
-#            llama-think provider at reasoning effort high. `hermes profile
-#            use heretic` makes it what bare `hermes` runs
+#   heretic, dense  (`heretic` / `dense`, or `hermes -p …`)  the default
+#            profile, overlays and plugin included, plus heretic.yaml
+#            (uncensored-4-agent, thinking on, effort high) or dense.yaml
+#            (qwen3.8-27b-agent, thinking off)
+#   chat     (`hermes -p chat`)  config.yaml plus chat.yaml: the chat preset
+#            with thinking on; no overlays or plugin
+#   humanizer  (`humanizer`, `hermes -p humanizer`)  config.yaml plus
+#            humanizer/humanizer.yaml and humanizer/SOUL.md: drives the
+#            humanize command; no overlays or plugin
+#   `hermes profile use <name>` makes bare `hermes` run one of these
 #   supervisor  (`hermes -p supervisor`)  supervisor/SOUL.md and
 #            supervisor/supervisor.yaml: the reviewer's instructions, which
 #            the goal-supervisor plugin sends with each /goal turn's review
@@ -200,20 +206,39 @@ merge_overlay "$SUPERVISOR_HOME/config.yaml" "$HERE/supervisor/supervisor.yaml"
 homes+=("$SUPERVISOR_HOME")
 echo "goal-supervisor plugin and the supervisor profile installed"
 
-# heretic: the default profile (config, overlays, plugin) with heretic.yaml on
-# top, so `hermes -p heretic` or `heretic` starts with what
-# `--provider llama-think -m uncensored-4-agent --reasoning high` set.
-# `hermes profile use heretic` makes bare `hermes` run it.
-HERETIC_HOME=$HERMES_HOME/profiles/heretic
-if [[ ! -f $HERETIC_HOME/config.yaml ]]; then
-  "$HERMES" profile create heretic \
-    --description "Coding and reverse-engineering agent on the uncensored Qwen 4 preset with thinking on."
-fi
-install_profile "$HERETIC_HOME"
-default_overlays "$HERETIC_HOME"
-merge_overlay "$HERETIC_HOME/config.yaml" "$HERE/heretic.yaml"
-homes+=("$HERETIC_HOME")
-echo "heretic profile installed"
+# Model profiles: config.yaml and a SOUL.md, the default profile's overlays
+# and plugin where the profile is an agent, then its own overlay last (model,
+# provider, reasoning). `hermes -p <name>`; `hermes profile use <name>`
+# makes bare `hermes` run it. create runs once per machine and makes a
+# `<name>` wrapper in ~/.local/bin unless told --no-alias.
+#   model_profile NAME OVERLAY SOUL agent|plain alias|--no-alias DESCRIPTION
+model_profile() {
+  local name=$1 overlay=$2 soul=$3 kind=$4 alias=$5 desc=$6
+  local home=$HERMES_HOME/profiles/$name
+  if [[ ! -f $home/config.yaml ]]; then
+    local flags=()
+    [[ $alias == --no-alias ]] && flags+=(--no-alias)
+    "$HERMES" profile create "$name" "${flags[@]}" --description "$desc"
+  fi
+  install_profile "$home" "$soul"
+  [[ $kind == agent ]] && default_overlays "$home"
+  merge_overlay "$home/config.yaml" "$overlay"
+  homes+=("$home")
+  echo "$name profile installed"
+}
+
+# heretic: the uncensored Qwen 4, thinking on at effort high.
+model_profile heretic "$HERE/heretic.yaml" "$HERE/SOUL.md" agent alias \
+  "Coding and reverse-engineering agent on the uncensored Qwen 4 preset with thinking on."
+# dense: Qwen3.8-27B with the card to itself, thinking off.
+model_profile dense "$HERE/dense.yaml" "$HERE/SOUL.md" agent alias \
+  "Coding agent on the dense Qwen3.8-27B with MTP drafting, thinking off."
+# chat: the chat preset beside fast. No wrapper: /usr/bin/chat is ppp's.
+model_profile chat "$HERE/chat.yaml" "$HERE/SOUL.md" plain --no-alias \
+  "General chat on Qwen3.6-35B-A3B with thinking on; no MCP servers or goal supervisor."
+# humanizer: drives the humanize command through the humanizer skill.
+model_profile humanizer "$HERE/humanizer/humanizer.yaml" "$HERE/humanizer/SOUL.md" plain alias \
+  "Runs drafts through the humanizer model with the humanize command; never rewrites text itself."
 
 if [[ -x $STUDIO_MCP ]]; then
   ROBLOX_HOME=$HERMES_HOME/profiles/roblox

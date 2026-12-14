@@ -534,9 +534,10 @@ History and the restore-test numbers:
   Claude Code is not used against these models: its per-turn prompt is too
   heavy for a 27B model on this card ([`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#claude-code-wrapper-retired-2026-10-14)).
 - **Agent: Hermes Agent** (v2026.9.24, `~/.local/bin/hermes`), against
-  `qwen3.8-27b-agent` by default (`llm-autoswitch` makes room for it), or `heretic-3.8`
-  beside `fast` with `hermes -m heretic-3.8` (no mode switch, 65,536 context),
-  or `hermes -m heretic-3.8-agent` after `sudo llm-mode heretic-3.8` (196,608).
+  `qwen4-35b-agent` with thinking on at effort `high` by default
+  (`llm-autoswitch` makes room for it). Named profiles carry the other
+  setups (*Profiles* below), and any preset still works with `-m`, e.g.
+  `hermes -m heretic-3.8` beside `fast` (no mode switch, 65,536 context).
   It edits with its own `patch`
   tool and keeps memory and full session history in `~/.hermes`. Runs as `dev`
   on the dev VM, where `~/.hermes` is a separate 20 GiB disk
@@ -570,21 +571,22 @@ History and the restore-test numbers:
     off: each one is another full-context request on the single slot
     ([`background-review-compression-toggle.patch`](scripts/llm/hermes/patches/background-review-compression-toggle.patch)
     adds `auxiliary.background_review.compression_enabled` for when it's on);
-  - each preset's window: `model.context_length` (163,840) for the default,
+  - each preset's window: `model.context_length` (507,904) for the default,
     `providers.llama.models.<preset>.context_length` for any other. Without
     the entry Hermes takes `heretic-3.8` as 256,000 and never compacts before
     the server's 65,536 overflows. Each must equal `ctx-size` in `models.ini`;
-  - compaction at 75% of each preset's window, with no absolute cap
-    (`compression.threshold_tokens: null`; Hermes' default cap is 256,000):
-    ~123k on `qwen3.8-27b-agent`, ~147k on `heretic-3.8-agent` and
-    `uncensored-4`, ~381k on `qwen4-35b-agent`. `uncensored-4-agent`
-    compacts at ~350k instead (0.647 in `compression.model_thresholds`),
-    sized to the longest sessions in use; the other ~190k of its 540,672
-    window is headroom for the compaction request itself and for a large
-    tool result. Qwen 4's quality between ~256k (the lower of its reported
-    native windows) and 350k is unmeasured, so degraded turns late in a
-    long session are the first thing to check. Hermes floors the ratio at 0.75 below 512K windows, so only
-    `uncensored-4-agent` can take a lower value. The summariser reads at most ~40k tokens
+  - compaction at the lower of 75% of each preset's window and 350,000
+    tokens (`compression.threshold_tokens`; Hermes' default cap is
+    256,000): ~123k on `qwen3.8-27b-agent`, ~147k on `heretic-3.8-agent`
+    and `uncensored-4`, ~196k on `chat`, and 350k on `qwen4-35b-agent`
+    and `uncensored-4-agent`, whose 75% would be 381k and 405k. The cap
+    applies after Hermes' 0.75 floor for windows under 512K, which a
+    per-model ratio can't go below. 350k is sized to the longest sessions in
+    use and sits near Claude Code's autocompact; the rest of those windows is
+    headroom for the compaction request itself and for a large tool result.
+    Qwen 4's quality between ~256k (the lower of its reported native
+    windows) and 350k is unmeasured, so degraded turns late in a long
+    session are the first thing to check. The summariser reads at most ~40k tokens
     (160,000 chars) of the region it compacts, sampled evenly, so a later
     compaction leans more on its anchor index and `session_search`.
     Tool-output pruning with no model call is off
@@ -607,7 +609,7 @@ History and the restore-test numbers:
     `extra_body` instead (⚠️ below);
   - 1,800 s without a streamed token before Hermes drops a request
     (`agent.local_stream_stale_timeout`, default 900), so re-reading a long
-    history on a slow card (`ultra-quiet`: ~25 min for `qwen4-35b-agent`'s 381k) isn't cut off.
+    history on a slow card (`ultra-quiet`: ~23 min for 350k) isn't cut off.
     It applies to every provider: Hermes runs a named provider as `custom`
     and looks per-provider timeouts up under that id, so
     `providers.<name>.request_timeout_seconds` is ignored;
@@ -728,17 +730,32 @@ History and the restore-test numbers:
     the project tree is edited as a file, never in Studio, because Rojo
     syncs files into Studio and not back.
 
-  **`heretic` profile.** `install.sh` also writes a `heretic` profile
-  (`heretic` or `hermes -p heretic`, `~/.hermes/profiles/heretic/`) on
-  every machine: the default profile's `config.yaml`, `SOUL.md`, MCP
-  overlays and goal-supervisor plugin, with
-  [`heretic.yaml`](scripts/llm/hermes/heretic.yaml) merged last. It starts
-  on `uncensored-4-agent` with the `llama-think` provider and reasoning
-  effort `high`, as `hermes --provider llama-think -m uncensored-4-agent
-  --reasoning high` does; its model is one edit in that file. `hermes
-  profile use heretic` makes bare `hermes` run it, and `hermes profile use
-  default` switches back. Like every profile it has its own memory and
-  sessions, so a session started in the default profile resumes there.
+  **Profiles.** `install.sh` writes four more profiles on every machine,
+  each `config.yaml` with its own overlay merged last, so changing a
+  profile's model is one edit in that file. `hermes profile use <name>`
+  makes bare `hermes` run one, and `hermes profile use default` switches
+  back. Like every profile each has its own memory and sessions, so a
+  session resumes only in the profile that started it.
+
+  | Profile | Start with | Preset, thinking | Extras |
+  |---|---|---|---|
+  | default | `hermes` | `qwen4-35b-agent`, on (`llama-think`, effort `high`) | MCP overlays, goal-supervisor |
+  | heretic | `heretic` | `uncensored-4-agent`, on (effort `high`): [`heretic.yaml`](scripts/llm/hermes/heretic.yaml) | MCP overlays, goal-supervisor |
+  | dense | `dense` | `qwen3.8-27b-agent`, off: [`dense.yaml`](scripts/llm/hermes/dense.yaml). A dense Qwen 4 takes its place there | MCP overlays, goal-supervisor |
+  | chat | `hermes -p chat` | `chat` (Qwen3.6-35B-A3B beside `fast`), on: [`chat.yaml`](scripts/llm/hermes/chat.yaml) | none |
+  | humanizer | `humanizer` | `qwen4-35b` beside `fast`, off: [`humanizer.yaml`](scripts/llm/hermes/humanizer/humanizer.yaml) | none; its own [`SOUL.md`](scripts/llm/hermes/humanizer/SOUL.md) |
+
+  - **`chat` has no wrapper command**: `/usr/bin/chat` is ppp's dialer,
+    which a `~/.local/bin/chat` would shadow.
+  - **`humanizer`'s model only drives `humanize`** through the humanizer
+    skill. The humanizer model itself has 8,192 tokens and no tools, under
+    Hermes' 64,000 floor, so it can't be the profile's model. Its `SOUL.md`
+    forbids rewriting the text itself, since anything the agent writes reads
+    as AI again. The driver is a preset that runs beside `fast`: each
+    `humanize` run loads the humanizer preset, evicting the driver, and a
+    solo driver would also make `llm-autoswitch` stop and restart `fast`
+    every run. Qwen 4's template takes only `off` with thinking disabled, so
+    the overlay sets that per-model effort for `qwen4-35b`.
 
   **REA on the default and `heretic` profiles.** Where the `rea` CLI and Ghidra exist,
   `install.sh` also merges [`rea.yaml`](scripts/llm/hermes/rea.yaml) into

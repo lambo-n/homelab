@@ -21,9 +21,13 @@ model:
   # ctx-size in models.ini; any other preset takes its window from
   # providers.llama.models below (Hermes' floor is 64,000,
   # MINIMUM_CONTEXT_LENGTH).
-  default: uncensored-4-agent
-  provider: llama
-  context_length: 540672
+  # The default profile: Qwen 4 with the card to itself (llm-autoswitch makes
+  # room for it), thinking on through llama-think at agent.reasoning_effort
+  # high. The heretic, dense, chat and humanizer profiles override this block
+  # (install.sh; their overlays sit beside this file).
+  default: qwen4-35b-agent
+  provider: llama-think
+  context_length: 507904
 
 providers:
   llama:
@@ -53,6 +57,8 @@ providers:
     models: &preset_windows
       qwen3.8-27b:
         context_length: 65536
+      qwen3.8-27b-agent:
+        context_length: 163840
       chat:
         context_length: 262144
       heretic-3.8:
@@ -170,8 +176,8 @@ goals:
 
 agent:
   # Seconds without a streamed token before Hermes drops a request to a LAN
-  # server (default 900). Re-reading qwen4-35b-agent's 381k compaction point at
-  # ~250 tok/s (gpu-profile ultra-quiet) takes ~25 min before the first token; the
+  # server (default 900). Re-reading a history at the 350k compaction cap at
+  # ~250 tok/s (gpu-profile ultra-quiet) takes ~23 min before the first token; the
   # stream's read timeout (HERMES_API_TIMEOUT, 1,800 s) caps this anyway.
   local_stream_stale_timeout: 1800
   # Tool calls per turn: 200, so a /goal turn can explore deeper in one turn.
@@ -245,16 +251,14 @@ compression:
   # Percentage only. Below 512K windows Hermes floors this at 0.75 (~123k of
   # 163,840); 64k windows fire at ~85% via the 64,000 minimum.
   threshold: 0.75
-  # null = no absolute cap (Hermes' default cap is 256,000, so it must be
-  # spelled out).
-  threshold_tokens: null
-  # Per-model ratios, longest substring match wins. Only uncensored-4-agent
-  # (540,672) can go below the 0.75 floor for windows under 512K. 0.647 ≈
-  # 350k, sized to the longest sessions in use; the other ~190k is headroom for
-  # the compaction request and for a large tool result. Qwen 4's quality
-  # between ~256k (its lower reported native window) and 350k is unmeasured.
-  model_thresholds:
-    "uncensored-4-agent": 0.647
+  # Absolute cap, applied after the 0.75 floor: compaction fires at the lower
+  # of 75% and 350,000. It binds only on the two Qwen 4 agent presets
+  # (qwen4-35b-agent 381k → 350k, uncensored-4-agent 405k → 350k), sized to the
+  # longest sessions in use and near Claude Code's autocompact; the rest of
+  # their windows is headroom for the compaction request and a large tool
+  # result. Qwen 4's quality between ~256k (its lower reported native window)
+  # and 350k is unmeasured. Hermes' own default cap is 256,000.
+  threshold_tokens: 350000
   # Tool-output pruning with no model call: off. It rewrites old tool results
   # in place, so llama-server's prompt cache misses and the whole history is
   # read again. On uncensored-4-agent nothing is reused (cache 0): a ~36k trim
