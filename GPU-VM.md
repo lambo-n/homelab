@@ -728,9 +728,21 @@ History and the restore-test numbers:
     the project tree is edited as a file, never in Studio, because Rojo
     syncs files into Studio and not back.
 
-  **REA on the default profile.** Where the `rea` CLI and Ghidra exist,
+  **`heretic` profile.** `install.sh` also writes a `heretic` profile
+  (`heretic` or `hermes -p heretic`, `~/.hermes/profiles/heretic/`) on
+  every machine: the default profile's `config.yaml`, `SOUL.md`, MCP
+  overlays and goal-supervisor plugin, with
+  [`heretic.yaml`](scripts/llm/hermes/heretic.yaml) merged last. It starts
+  on `uncensored-4-agent` with the `llama-think` provider and reasoning
+  effort `high`, as `hermes --provider llama-think -m uncensored-4-agent
+  --reasoning high` does; its model is one edit in that file. `hermes
+  profile use heretic` makes bare `hermes` run it, and `hermes profile use
+  default` switches back. Like every profile it has its own memory and
+  sessions, so a session started in the default profile resumes there.
+
+  **REA on the default and `heretic` profiles.** Where the `rea` CLI and Ghidra exist,
   `install.sh` also merges [`rea.yaml`](scripts/llm/hermes/rea.yaml) into
-  the default profile. It adds REA's MCP
+  those profiles. It adds REA's MCP
   server for reverse engineering with Ghidra (and JADX for APKs, where its jar
   is in `~/.hermes/cache`), with an 1,800 s tool timeout because Ghidra's
   first analysis of a large stripped binary takes well over 5 min. It also adds
@@ -740,12 +752,12 @@ History and the restore-test numbers:
   `~/.npm-global/bin/rea`), `GHIDRA_INSTALL_DIR` (`/opt/ghidra`) and
   `REA_JAVA_HOME` (`/usr/lib/jvm/java-25-openjdk`: Ghidra 12.2 needs Java 25).
 
-  **MK on the default profile.** Where `~/.local/bin/mk-0` exists (the
+  **MK on the default and `heretic` profiles.** Where `~/.local/bin/mk-0` exists (the
   wrapper the MK installer generates, per machine), `install.sh` merges
   [`mk.yaml`](scripts/llm/hermes/mk.yaml): MK's MCP server, which runs Luau
   scripts in a live Roblox client.
 
-  **GhidraMCP on the default profile.** Where
+  **GhidraMCP on the default and `heretic` profiles.** Where
   `~/.local/bin/bridge-mcp-ghidra` exists (the bethington/ghidra-mcp bridge,
   a uv tool, per machine), `install.sh` merges
   [`ghidra-mcp.yaml`](scripts/llm/hermes/ghidra-mcp.yaml): an MCP server that
@@ -758,7 +770,7 @@ History and the restore-test numbers:
   (`roblox-studio [include only: …]`, 16 names). The tools reach Studio only
   while Studio is open with the MCP plugin.
 
-  **goal-supervisor on the default profile.** `install.sh` copies the
+  **goal-supervisor on the default and `heretic` profiles.** `install.sh` copies the
   [`goal-supervisor`](scripts/llm/hermes/plugins/goal-supervisor/__init__.py)
   plugin into `~/.hermes/plugins/`, enables it with
   [`goal-supervisor.yaml`](scripts/llm/hermes/goal-supervisor.yaml), and
@@ -884,7 +896,8 @@ History and the restore-test numbers:
 
   | Check | Healthy |
   |---|---|
-  | `hermes plugins list` | `goal-supervisor` `enabled`, source `user` |
+  | `hermes plugins list` and `heretic plugins list` | `goal-supervisor` `enabled`, source `user` |
+  | `heretic doctor 2>&1 \| grep "auxiliary task routing"` and the banner of `heretic` | routing resolves; the session starts on `uncensored-4-agent` via `llama-think` |
   | `/supervisor status` inside `hermes` | `Goal supervisor: ON (profile 'supervisor', timeout 240s)`, and `Reviews failed open in a row: 0 (escalates at 3)` after a finished review |
   | After `/goal` turns that edited files, in that repository: `git for-each-ref refs/goal-checkpoints` | one ref per turn that changed something |
   | `grep '"git"' ~/.hermes/goal-supervisor/log.jsonl \| tail` | `"git": "commit"` lines on a `goal/…` or work branch, never `main`; no `commit_failed` |

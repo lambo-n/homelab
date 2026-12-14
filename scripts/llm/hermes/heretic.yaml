@@ -1,0 +1,26 @@
+# Overlay for the heretic profile (install.sh): merged last, over config.yaml
+# and the default profile's overlays. Mappings merge, scalars replace. It
+# holds what `hermes --provider llama-think -m uncensored-4-agent --reasoning
+# high` set by hand, so changing the profile's model is one edit here.
+
+model:
+  default: uncensored-4-agent
+  # Thinking on, with Qwen's thinking-mode sampling (config.yaml →
+  # providers.llama-think). Side tasks still name `llama`, so compression,
+  # /goal's judge and the goal-supervisor's review stay non-thinking.
+  provider: llama-think
+  # Equals the preset's ctx-size in models.ini.
+  context_length: 540672
+
+agent:
+  # config.yaml turns reasoning off per model for the uncensored presets,
+  # because their template takes only "off" with thinking disabled. With
+  # thinking on it takes low/high/xhigh, and a per-model override beats the
+  # global agent.reasoning_effort, so these replace it.
+  reasoning_overrides:
+    uncensored-4:
+      enabled: true
+      effort: high
+    uncensored-4-agent:
+      enabled: true
+      effort: high
