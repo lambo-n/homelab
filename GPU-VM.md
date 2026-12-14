@@ -118,7 +118,7 @@ profile. The profile is independent of the mode: agent-3.8 mode can run quiet.
 |---|---|---|---|
 | `normal` | 275 W | 2,800 MHz | stock, full speed; the PSU fans run under sustained load |
 | `quiet` | 160 W | 2,800 MHz | delays the PSU fans, which still come on under long sustained load; ~16% slower generation than `normal` |
-| `ultra-quiet` | 100 W (any 50–275 W if given) | 2,800 MHz | PSU fans stay off through hours of interactive load; for Qwen 4 (A3B) models, not the dense 27B |
+| `ultra-quiet` | 100 W | 2,800 MHz | PSU fans stay off through hours of interactive load; for Qwen 4 (A3B) models, not the dense 27B |
 
 `normal` is stock rather than a middle cap because no middle cap keeps the
 PSU fans off, and a middle cap only delays them slightly more than stock does.
@@ -148,8 +148,7 @@ already falls to 9.3 tok/s at 120 W, so `ultra-quiet` suits it poorly.
 Rates per request are in the `print_timing` lines of
 `journalctl -u llama-router`.
 
-`ultra-quiet` is 100 W unless a cap is given; either way the cap is saved with
-the profile and kept across reboots:
+Each profile is one command, kept across reboots:
 
 ```bash
 sudo gpu-profile ultra-quiet
@@ -158,9 +157,9 @@ sudo gpu-profile ultra-quiet
 sudo gpu-profile quiet
 ```
 
-The card idles at ~44 W (from `hwmon/energy1_input`), so the lowest useful cap
-sits well above that; the driver publishes no minimum, and a cap the card
-clamps prints `asked … card reports …` and isn't saved.
+The card idles at ~44 W (from `hwmon/energy1_input`), so a useful cap sits
+well above that; the driver publishes no minimum, and a cap the card clamps
+prints `asked … card reports …`.
 
 > ⚠️ **`gpu-profile set W MHZ` isn't saved.** It's for experiments; the
 > saved profile comes back at the next boot or with `sudo gpu-profile apply`.
@@ -186,8 +185,8 @@ Checking it:
 |---|---|
 | `gpu-profile status` | `saved:` and `power cap:` / `max clock:` match the same row of the table above |
 | `sudo gpu-profile apply` | `profile <saved>` then `power cap … W, max clock … MHz` matching it; a value the card refused prints `asked … card reports …` and exits 1 |
-| `node_hwmon_power_cap_watt{instance="llm"}` in Prometheus | the saved profile's cap: `275`, `160`, or ultra-quiet's watts |
-| `systemctl status gpu-profile` after a VM reboot | `active (exited)`, log line `profile quiet`, `profile normal` or `profile ultra-quiet <W>` |
+| `node_hwmon_power_cap_watt{instance="llm"}` in Prometheus | the saved profile's cap: `275`, `160` or `100` |
+| `systemctl status gpu-profile` after a VM reboot | `active (exited)`, log line `profile ultra-quiet`, `profile quiet` or `profile normal` |
 
 ---
 

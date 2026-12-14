@@ -111,4 +111,5 @@ A least-squares fit at 100 W over 397 requests gives 18.6 ms per token plus
 0.139 ms per 1,000 tokens in context, against 25 ms + 0.29 ms at 80 W.
 Prompt processing on batches of 1,000+ tokens averaged 236 tok/s.
 
-The owner made 100 W `ultra-quiet`'s default and dropped 80 W.
+The owner made `ultra-quiet` a fixed 100 W, dropping 80 W and the cap
+argument it took.
