@@ -147,6 +147,45 @@ emit() { # <model> <url>
   cat /run/sd-proxy/sd.prom 2>/dev/null
 } > "$tmp"
 
+# All-time totals: tokens generated per model, and flux2-dev's images.
+# llama-server's counters restart at 0 on every model load and Prometheus
+# keeps 15 days, so neither holds an all-time figure. This keeps one on disk:
+# each run adds the counter's growth since the last run, or the whole counter
+# when it went down (a reload). The last value is kept while a model is
+# unloaded, so a failed read can't count a counter twice. A reload whose
+# first read is already above the old last value undercounts by at most that
+# value. State lines: "<tokens|images>:<model> <total> <last value>".
+STATE=/var/lib/llama-metrics/generated
+if [ -d "${STATE%/*}" ]; then
+  awk -v state="$STATE" -v new="$STATE.new" '
+    BEGIN {
+      while ((getline l < state) > 0) {
+        if (split(l, f, " ") == 3) { tot[f[1]] = f[2]; last[f[1]] = f[3] }
+      }
+      close(state)
+    }
+    $1 ~ /^llamacpp:tokens_predicted_total\{model="[^"]+"\}$/ {
+      m = $1; sub(/^[^"]*"/, "", m); sub(/".*/, "", m)
+      cur["tokens:" m] = $2
+    }
+    $1 == "sd_images_total" { cur["images:flux2-dev"] = $2 }
+    END {
+      for (k in cur) {
+        raw = cur[k] + 0
+        if (!(k in last)) { tot[k] = 0; last[k] = 0 }
+        tot[k] += (raw >= last[k]) ? raw - last[k] : raw
+        last[k] = raw
+      }
+      for (k in tot) {
+        printf "%s %.0f %.0f\n", k, tot[k], last[k] > new
+        split(k, p, ":")
+        printf "llm_%s_generated_total{model=\"%s\"} %.0f\n", p[1], p[2], tot[k]
+      }
+    }' "$tmp" > "$tmp.all" \
+    && mv "$STATE.new" "$STATE" && cat "$tmp.all" >> "$tmp"
+  rm -f "$tmp.all" "$STATE.new"
+fi
+
 chmod 644 "$tmp"
 mv "$tmp" "$OUT"
 trap - EXIT
