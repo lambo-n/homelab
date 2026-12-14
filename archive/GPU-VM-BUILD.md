@@ -2606,6 +2606,54 @@ prompt, which is the sparse-attention mask path reading every cached token
 are far below 48 GiB of saved state, so the run didn't test a full cache. After the test the `uncensored-4-agent` child also showed
 `--cache-ram 49152`.
 
+## humanizer beside Qwen 4 (2026-12-14)
+
+The humanizer was a router preset. With `--models-max 1`, every `humanize`
+run evicted the Hermes humanizer profile's driver (`qwen4-35b`), and the
+reply after the run loaded it again. The aim was to keep both on the card.
+
+**Measured parts** (b2223, from the 2026-12-11 table and the `qwen4-35b`
+preset's numbers): `fast` + whisper 5,945 MiB after use; humanizer Q8_0 at
+8,192 with f16 KV 13,145 MiB (19,090 total beside fast + whisper);
+`qwen4-35b` ~23,230 MiB fixed plus 15.8 KiB per token, calibrated from its
+31,450 MiB peak at 147,456 beside fast + whisper. Humanizer + `qwen4-35b`
+comes to 36,375 MiB before any context, over the 32,655 MiB card even with
+fast and whisper stopped.
+
+**The humanizer's window.** The GGUF says `gemma4.context_length = 262144`
+(from Gemma 4), but the model card states "Context 8192 tokens for
+instruction + draft + rewrite", and all its server examples use 8,192. Kept
+at 8,192; `humanize` already splits drafts at 900 words.
+
+**How Qwen4-35B-A3B fits smaller cards** (community reports, unverified):
+`--n-cpu-moe` (routed experts of the first N layers in host RAM; 16 GB
+cards at N 17–25, 8 GB at N 40), and REAP-pruned or 2–3-bit re-quants
+(192 or 128 experts, IQ2_XXS–IQ3) at a quality cost. The pruned builds
+were left out: they change the model. Build 2223 also has `--moe-cache-mib`,
+which keeps the most-used host experts on the card for decoding
+(`docs/moe-cache.md`).
+
+**Per-layer expert sizes**, from the GGUF's tensor offsets
+(UD-Q4_K_XL part 1): layers 0–15 464 MiB, 16–23 498, 24–39 562, layer 40
+(the MTP head, not loaded without MTP) 528 + 38 of other tensors; 20,928 MiB
+of routed experts and 2,635 MiB of everything else.
+
+**Co-loading options weighed:**
+
+| Option | Why not / why |
+|---|---|
+| Router `--models-max 2` + `--models-memory-margin` | Changes eviction for every preset; its free-memory figures come from SYCL, and VRAM is committed only when touched, so they read low; the docs say a model that doesn't fit is loaded anyway when the one in use is busy |
+| Router-spawned instance (`llama service`) | Counts against `--models-max` like a preset |
+| Smaller humanizer quant (Q6_K 10.0 GB, Q4_K_M 7.6 GB) | Still short beside a full `qwen4-35b`, and the card recommends Q8_0 |
+| **Separate unit, driven by llm-autoswitch** (chosen) | Same pattern as `llama-fast`; the router's rules don't change |
+
+**Sizing.** For 114,688 context with ~1 GB free beside fast, whisper and
+the humanizer, 26 CPU layers looked enough (~1.1 GB free). It was set to 27
+because experts in host RAM are copied up to the card for prompt batches
+(ggml's scheduler stages them in device memory), estimated at ~600 MiB,
+which would have left ~0.5 GB at 26. Not yet loaded together: the card was
+busy, so the pair was committed unmeasured, with a one-off install runbook.
+
 ## Checklist
 
 - [x] A1 preflight read and recorded (2026-09-16) — except the GPU's own IOMMU group, still to read before A4

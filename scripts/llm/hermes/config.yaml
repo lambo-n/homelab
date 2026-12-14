@@ -69,6 +69,8 @@ providers:
         context_length: 147456
       qwen4-35b-agent:
         context_length: 507904
+      qwen4-35b-humanizer:
+        context_length: 114688
       uncensored-4:
         context_length: 196608
       uncensored-4-agent:

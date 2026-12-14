@@ -43,10 +43,12 @@
 		{"src": ["autogroup:member"], "dst": ["k3s-control"], "ip": ["tcp:80", "tcp:8123", "tcp:8080"]},
 
 		// VM 105: the model router (llama-router, 8080), for Hermes and other
-		// clients off the LAN, and image generation (sd-proxy, 8082, answers
-		// only in image mode). Every request still needs an API key. 8081
-		// stays LAN-only. See GPU-VM.md → Firewall.
-		{"src": ["autogroup:member"], "dst": ["llm"], "ip": ["tcp:8080", "tcp:8082"]},
+		// clients off the LAN, image generation (sd-proxy, 8082, answers
+		// only in image mode) and the humanizer (llama-humanizer, 8083, for
+		// the humanize command; answers only beside qwen4-35b-humanizer).
+		// Every request still needs an API key. 8081 stays LAN-only. See
+		// GPU-VM.md → Firewall.
+		{"src": ["autogroup:member"], "dst": ["llm"], "ip": ["tcp:8080", "tcp:8082", "tcp:8083"]},
 
 		// Exit node. Delete if unused.
 		{"src": ["autogroup:member"], "dst": ["autogroup:internet"], "ip": ["*"]},

@@ -4,13 +4,13 @@
 #
 # Not enabled: `sudo llm-mode image` starts it, `llm-mode normal` stops it.
 # Conflicts= keeps every other model off the card, in both directions: starting
-# this stops fast, the router and whisper-server; starting any of them stops
-# this. whisper-proxy stops with whisper-server (Requires=), and llama-fast's
+# this stops fast, the router, llama-humanizer and whisper-server; starting
+# any of them stops this. whisper-proxy stops with whisper-server (Requires=), and llama-fast's
 # Wants=whisper-proxy brings both back.
 [Unit]
 Description=stable-diffusion.cpp server (FLUX.2-dev) on 127.0.0.1:8092 (homelab GPU-VM.md)
-Conflicts=llama-fast.service llama-router.service whisper-server.service
-After=llama-fast.service llama-router.service whisper-server.service
+Conflicts=llama-fast.service llama-router.service llama-humanizer.service whisper-server.service
+After=llama-fast.service llama-router.service llama-humanizer.service whisper-server.service
 Wants=sd-proxy.service
 RequiresMountsFor=/models
 

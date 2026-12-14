@@ -205,6 +205,7 @@ old one and switching or rolling back is one `ln -sfn`
 |---|---|---|---|
 | `llama-fast.service` | 8081 | **Qwen3.5-4B**, `-c 8192`, always loaded | thinking disabled, `-n 2048` cap |
 | `llama-router.service` | 8080 | preset models below, `--models-max 1` | loads on first request, evicts the previous preset (LRU); 48 GiB prompt cache in host RAM (`cache-ram`, `models.ini` `[*]`, *Prompt cache* below) |
+| `llama-humanizer.service` | 8083 | **humanizer** 12B Q8_0, `-c 8192` | only beside the `qwen4-35b-humanizer` preset: `llm-autoswitch` starts it when the router loads that preset and stops it when the router evicts it ([*humanizer*](#humanizer) below) |
 | `sd-server.service` + `sd-proxy.service` | 8082 | **FLUX.2-dev**, image mode only | not enabled; `sudo llm-mode image` stops every other model on the card first |
 
 **Router presets**, in `/etc/llama/models.ini`. Adding, renaming or resizing
@@ -219,9 +220,9 @@ generation's presets sit beside the last instead of replacing them:
 | `qwen3.8-27b` | Qwen3.8-27B UD-Q6_K_XL | 65,536 (sized to leave room for `whisper-server` — see [`VOICE.md`](VOICE.md)) |
 | `heretic-3.8` | Qwen3.8-27B "Brainwaves HERETIC" NEO-CODER Q6_K (community fine-tune, uncensored), MTP speculative decoding | 65,536 |
 | `qwen4-35b` | Qwen4-35B-A3B UD-Q4_K_XL, engram in host RAM, no MTP | 147,456 |
+| `qwen4-35b-humanizer` | the `qwen4-35b` GGUF, routed experts of layers 0–26 in host RAM, beside `fast`, whisper and `llama-humanizer` | 114,688 |
 | `uncensored-4` | Qwen4-35B-A3B "Uncensored" AD-Q4_K_M (AtomicChat's abliteration, opt-in), engram in host RAM, no MTP | 196,608 |
 | `chat` | Qwen3.6-35B-A3B UD-Q4_K_XL | 262,144 (full) |
-| `humanizer` | [jialinyyzz/humanizer](https://huggingface.co/jialinyyzz/humanizer) 12B Q8_0, rewrites a draft | 8,192 (its limit) |
 | `qwen3.8-27b-agent` | Qwen3.8-27B UD-Q6_K_XL, alone, MTP speculative decoding | 163,840 (`sudo llm-mode agent-3.8` first — stops `llama-fast`) |
 | `heretic-3.8-agent` | the `heretic-3.8` GGUF, alone, MTP speculative decoding | 196,608 (`sudo llm-mode heretic-3.8` loads it) |
 | `qwen4-35b-agent` | the `qwen4-35b` GGUF, alone, no MTP | 507,904 (`sudo llm-mode agent-4` loads it) |
@@ -349,12 +350,17 @@ History, the build comparison and the MTP measurements:
 
 **`humanizer` takes a draft and returns a rewrite**, nothing else: send the
 draft as the only user message, with no system prompt (`cat draft.txt | llm -m
-humanizer`). It runs beside `fast` and whisper at about 29 tok/s, with 20 GB on
-the card in total. Hermes can't use it as a session model (8,192 context), so
-its humanizer skill runs `humanize` (`scripts/llm/humanize`), which writes three
-versions to `~/humanized/` and lists what each lost or changed. Proofread them:
-it keeps numbers well, but rewords direct quotes and its English can be rough.
-No other model should touch the result, because AI detectors then flag it.
+humanizer`). It is [jialinyyzz/humanizer](https://huggingface.co/jialinyyzz/humanizer)
+12B Q8_0, a Gemma 4 fine-tune, at about 29 tok/s. Its window is 8,192
+tokens for instruction, draft and rewrite together, the model card's budget
+(the GGUF claims 262,144 from the base model, but the fine-tune targets
+8,192), so `humanize` splits a draft at paragraph breaks into parts of up to
+900 words. Hermes can't use it as a session model, so its humanizer skill runs
+`humanize` (`scripts/llm/humanize`), which writes three versions to
+`~/humanized/` and lists what each lost or changed. Proofread them: it keeps
+numbers well, but rewords direct quotes and its English can be rough. No
+other model should touch the result, because AI detectors then flag it.
+It runs beside its own Qwen 4 preset: [*humanizer*](#humanizer) below.
 
 **The four Qwen3.8-27B presets read images**, with the image encoder on the
 CPU (`mmproj`, `mmproj-offload = false` in each). Send an OpenAI-style
@@ -425,7 +431,9 @@ without `sudo llm-mode` first. It polls the router's `/models` once a second
 and, for the preset being loaded or held, does what `llm-mode` would:
 `qwen3.8-27b-agent` stops `fast`; `heretic-3.8-agent`, `qwen4-35b-agent`
 and `uncensored-4-agent` stop `fast` and `whisper-server`; and any other
-preset starts `fast` again (whisper with it).
+preset starts `fast` again (whisper with it). Separately, it starts
+`llama-humanizer` while `qwen4-35b-humanizer` is loading or loaded and stops
+it otherwise ([*humanizer*](#humanizer)).
 A solo preset loaded beside `fast` holds its weights but fails with
 `UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` at its first request, about 20 s after
 the load starts; stopping `fast` takes a second or two, well inside that. It
@@ -460,20 +468,73 @@ key, except `/health`, which answers `200` to anyone on the LAN. Three keys exis
 64-character line generated with `openssl rand -hex 32`.
 
 **Firewall (`ufw` on the guest):** Port 22 open from anywhere (ProxyJump SSH
-arrives via the tailscale gateway). Ports 8080 (the router) and 8082 (image
-generation) are open to `192.168.50.0/24`, which includes the gateway
-(`192.168.50.102`) that routed tailnet traffic arrives as, so tailnet members
-reach them too; the tailnet policy grants `.107` `tcp:8080` and `tcp:8082` and
-nothing else ([`GITOPS.md`](GITOPS.md#tailscale-host)). Port 8081 is LAN-only:
+arrives via the tailscale gateway). Ports 8080 (the router), 8082 (image
+generation) and 8083 (the humanizer) are open to `192.168.50.0/24`, which
+includes the gateway (`192.168.50.102`) that routed tailnet traffic arrives
+as, so tailnet members reach them too; the tailnet policy grants `.107`
+`tcp:8080`, `tcp:8082` and `tcp:8083` and nothing else ([`GITOPS.md`](GITOPS.md#tailscale-host)). Port 8081 is LAN-only:
 open to `192.168.50.0/24` but explicitly denied to `.102`. ufw cannot tell
 tailnet devices apart, so the tailnet policy is the only filter on who reaches
-8080/8082 from outside; the API key is the second. History:
+8080/8082/8083 from outside; the API key is the second. History:
 [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#router-opened-to-the-tailnet-2026-10-15),
 [`…#image-generation-opened-to-the-tailnet-2026-10-16`](archive/GPU-VM-BUILD.md#image-generation-opened-to-the-tailnet-2026-10-16).
 Ports 9100
 (node-exporter) and 10200/10300 (Wyoming Piper and Whisper, for Home Assistant)
 are open to the three k3s node IPs only, so the dev VM cannot reach the Wyoming
 ports directly.
+
+### humanizer
+
+**The humanizer runs as `llama-humanizer.service` on :8083, beside the
+router's `qwen4-35b-humanizer` preset**, so the Qwen 4 that drives `humanize` stays
+loaded while the humanizer works. The router holds one preset at a time
+(`--models-max 1`), so the humanizer can't be a preset beside it;
+`llm-autoswitch` starts the unit when the router loads `qwen4-35b-humanizer`
+and stops it when the router holds anything else, since no other preset
+leaves room for it. `humanize` asks the router for that preset itself when
+:8083 doesn't answer; `llm -m humanizer` doesn't, so it needs the pair up.
+
+The split, beside `fast` and whisper:
+
+| On the card | MiB |
+|---|---:|
+| `fast` + whisper, after use | 5,945 |
+| humanizer, 8,192 context, f16 KV | 13,145 |
+| `qwen4-35b-humanizer`: 23,230 fixed − 13,094 of experts in host RAM + 15.8 KiB × 114,688 | ~11,900 |
+| staging for experts copied up for prompt batches (estimate) | ~600 |
+| free | ~1,100 |
+
+`n-cpu-moe = 27` keeps the routed experts of layers 0–26 in host RAM
+(464 MiB a layer for 0–15, 498 for 16–23, 562 for 24–39; layer 40 is the MTP
+head, not loaded). Prompt batches copy the experts they use up to the card;
+decoding runs those layers' experts on the CPU, so the preset decodes slower
+than `qwen4-35b`. Its job (save the draft, run `humanize`, report the paths)
+is short, so the speed matters little. The figures are the measured parts
+added up, not a measurement of the pair. History, the options weighed and
+the per-layer sizes: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#humanizer-beside-qwen-4-2026-12-14).
+
+| Check | Healthy |
+|---|---|
+| `llm -m qwen4-35b-humanizer "Reply with just OK"`, then `sudo llm-mode status` | `OK`; `humanizer: active` |
+| `llm_gpu_vram_used_bytes` after a `humanize` run | at most ~33.1 GB (~1 GB free) |
+| `llm -m qwen4-35b "Reply with just OK"`, then `journalctl -u llm-autoswitch -n 2` | `OK`; `qwen4-35b loaded: stopping llama-humanizer` |
+
+Install (on the guest, from a copy of `scripts/llm/`), then `models.ini`
+([`runbooks/ADD-LOCAL-MODEL.md`](runbooks/ADD-LOCAL-MODEL.md) → 3), with
+`llm-autoswitch`, `llama-metrics`, `llm-reboot`, `llm-mode` and
+`needrestart-llm.conf` from the same copy:
+
+```bash
+sudo install -m 644 llama-humanizer.service /etc/systemd/system/
+```
+```bash
+sudo systemctl daemon-reload
+```
+```bash
+sudo ufw allow from 192.168.50.0/24 to any port 8083 proto tcp
+```
+
+The unit is not enabled; `llm-autoswitch` starts it.
 
 ### Prompt cache
 
@@ -749,7 +810,7 @@ History and the restore-test numbers:
   | heretic | `heretic` | `uncensored-4-agent`, on (effort `high`): [`heretic.yaml`](scripts/llm/hermes/heretic.yaml) | MCP overlays, goal-supervisor |
   | dense | `dense` | `qwen3.8-27b-agent`, off: [`dense.yaml`](scripts/llm/hermes/dense.yaml). A dense Qwen 4 takes its place there | MCP overlays, goal-supervisor |
   | chat | `hermes -p chat` | `chat` (Qwen3.6-35B-A3B beside `fast`), on: [`chat.yaml`](scripts/llm/hermes/chat.yaml) | none |
-  | humanizer | `humanizer` | `qwen4-35b` beside `fast`, off: [`humanizer.yaml`](scripts/llm/hermes/humanizer/humanizer.yaml) | none; its own [`SOUL.md`](scripts/llm/hermes/humanizer/SOUL.md) |
+  | humanizer | `humanizer` | `qwen4-35b-humanizer` beside `fast` and the humanizer, off: [`humanizer.yaml`](scripts/llm/hermes/humanizer/humanizer.yaml) | none; its own [`SOUL.md`](scripts/llm/hermes/humanizer/SOUL.md) |
 
   - **`chat` has no wrapper command**: `/usr/bin/chat` is ppp's dialer,
     which a `~/.local/bin/chat` would shadow.
@@ -757,11 +818,11 @@ History and the restore-test numbers:
     skill. The humanizer model itself has 8,192 tokens and no tools, under
     Hermes' 64,000 floor, so it can't be the profile's model. Its `SOUL.md`
     forbids rewriting the text itself, since anything the agent writes reads
-    as AI again. The driver is a preset that runs beside `fast`: each
-    `humanize` run loads the humanizer preset, evicting the driver, and a
-    solo driver would also make `llm-autoswitch` stop and restart `fast`
-    every run. Qwen 4's template takes only `off` with thinking disabled, so
-    the overlay sets that per-model effort for `qwen4-35b`.
+    as AI again. The driver is `qwen4-35b-humanizer`, sized so the
+    humanizer runs beside it ([*humanizer*](#humanizer)): a `humanize` run
+    evicts nothing, and `fast` and whisper stay up. Qwen 4's template takes
+    only `off` with thinking disabled, so the overlay sets that per-model
+    effort for `qwen4-35b-humanizer`.
 
   **REA on the default and `heretic` profiles.** Where the `rea` CLI and Ghidra exist,
   `install.sh` also merges [`rea.yaml`](scripts/llm/hermes/rea.yaml) into
@@ -1245,8 +1306,8 @@ install -m 664 ~/llm/IMAGE-AGENT.md ~/llm/MUSIC-AGENT.md ~/
 collector) plus two textfile collectors:
 
 - `scripts/llm/llama-metrics` (`llama-metrics.timer`, every 15 s) polls
-  `llama-fast` and any *loaded* router preset for tokens/sec, requests and
-  cache-reuse — the router isn't scraped directly, since `/metrics?model=`
+  `llama-fast`, `llama-humanizer` while it runs (as model `humanizer`), and
+  any *loaded* router preset for tokens/sec, requests and cache-reuse — the router isn't scraped directly, since `/metrics?model=`
   400s on an unloaded preset. It also writes the card's mode
   (`llm_mode{mode="normal|agent|image|other"}`, from unit state), VRAM in use
   (`llm_gpu_vram_used_bytes`, from `xpu-smi stats -j`; hwmon has no VRAM
@@ -1319,7 +1380,7 @@ does the reboot, from `llm-reboot.timer` every 10 minutes. It reboots only when
 | `/var/run/reboot-required` exists | something installed needs it |
 | 03:00–06:00 `America/Los_Angeles` | the VM itself runs on UTC |
 | `llm_mode{mode="normal"} 1` in `llama.prom` | agent-3.8, heretic-3.8, agent-4, uncensored-4, image and music modes are deliberate; a reboot would drop back to normal |
-| only `llama-fast`, `llama-router` and `whisper-server` hold `/dev/dri/render*` | a job started from a login (a benchmark, `music-instrument-gen`, a test build) or `sd-server` blocks it |
+| only `llama-fast`, `llama-router`, `llama-humanizer` and `whisper-server` hold `/dev/dri/render*` | a job started from a login (a benchmark, `music-instrument-gen`, a test build) or `sd-server` blocks it |
 | no `llamacpp:requests_processing`, and the token counters unchanged for 30 min | catches an agent run pausing between turns |
 | `llama.prom` under 2 minutes old | stale means the busy signals are unknown, so it waits |
 
@@ -1345,7 +1406,7 @@ ssh llm sudo systemctl enable --now llm-reboot.timer
 **Library updates don't restart the model services.** After an upgrade,
 needrestart restarts whatever still uses the old libraries, which would cut off
 a request in flight. `scripts/llm/needrestart-llm.conf` exempts `llama-fast`,
-`llama-router`, `sd-server`, whisper, Piper and their proxies, so each one
+`llama-router`, `llama-humanizer`, `sd-server`, whisper, Piper and their proxies, so each one
 keeps the old library (OpenSSL included) until it next starts. Install:
 
 ```bash
