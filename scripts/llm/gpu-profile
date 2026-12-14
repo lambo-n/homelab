@@ -7,8 +7,8 @@
 # fan jumps past 3,000 RPM; the stock xe driver gives no fan or voltage
 # control. quiet caps power to delay both; normal is stock, since the
 # PSU fans run under sustained load either way and speed is worth more.
-# ultra-quiet is a much lower cap, for finding the host draw below which
-# the PSU fans stay off; its wattage is an argument, saved with it.
+# ultra-quiet is 100 W, a cap that keeps the PSU fans off through hours of
+# interactive use.
 # Both settings are runtime-only (lost on a driver reload or VM reboot), so
 # the chosen profile is saved to $STATE and gpu-profile.service reapplies it
 # at boot.
@@ -24,13 +24,10 @@ NORMAL_W=275
 NORMAL_MHZ=2800
 QUIET_W=160
 QUIET_MHZ=2800
-# ultra-quiet: default cap when none is given, and the range accepted.
-# The card idles at ~44 W, so a cap near that starves it; the card may
-# also clamp a low cap, which set_limits catches.
-ULTRA_W=80
+# ultra-quiet: hours of interactive use at this cap never started the
+# PSU fans (archive/HARDWARE-FINDINGS.md, 2026-12-14).
+ULTRA_W=100
 ULTRA_MHZ=2800
-ULTRA_MIN_W=50
-ULTRA_MAX_W=$NORMAL_W
 
 STATE=/etc/gpu-profile
 
@@ -38,9 +35,8 @@ usage() {
   cat <<'USAGE'
 usage: sudo gpu-profile PROFILE
 
-  ultra-quiet [W]
-           W watts (default 80), saved with the profile; for
-           finding where the PSU fans stay off, much slower
+  ultra-quiet
+           100 W: keeps the PSU fans off, slower at long context
   quiet    160 W: delays the PSU fans, ~16% slower generation
   normal   275 W: stock, full speed; PSU fans run under sustained load
   apply    reapply the saved profile (gpu-profile.service runs this at boot)
@@ -99,10 +95,9 @@ set_limits() {
   echo "power cap ${got_w} W, max clock ${got_mhz} MHz"
 }
 
-# $1 profile, $2 ultra-quiet's watts (from the command line or $STATE)
 apply_profile() {
   case "$1" in
-    ultra-quiet) set_limits "${2:-$ULTRA_W}" "$ULTRA_MHZ" ;;
+    ultra-quiet) set_limits "$ULTRA_W" "$ULTRA_MHZ" ;;
     quiet) set_limits "$QUIET_W" "$QUIET_MHZ" ;;
     normal) set_limits "$NORMAL_W" "$NORMAL_MHZ" ;;
     *) echo "gpu-profile: unknown profile '$1' in $STATE" >&2; return 1 ;;
@@ -111,16 +106,8 @@ apply_profile() {
 
 case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
-  quiet|normal|apply|status) ;;
-  ultra-quiet)
-    w=${2:-$ULTRA_W}
-    if ! [[ $w =~ ^[0-9]+$ ]] || [ "$w" -lt "$ULTRA_MIN_W" ] ||
-       [ "$w" -gt "$ULTRA_MAX_W" ]; then
-      echo "gpu-profile: ultra-quiet takes watts," \
-        "${ULTRA_MIN_W}-${ULTRA_MAX_W}" >&2
-      exit 2
-    fi
-    ;;
+  ultra-quiet|quiet|normal|apply|status)
+    [ $# -eq 1 ] || { usage >&2; exit 2; } ;;
   set) [ $# -eq 3 ] || { usage >&2; exit 2; } ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -140,23 +127,17 @@ if [ ! -f "${HW:-/nonexistent}/power1_cap" ]; then
 fi
 
 case "$1" in
-  quiet|normal)
+  ultra-quiet|quiet|normal)
     apply_profile "$1"
     echo "$1" > "$STATE"
     echo "profile $1 saved; reapplied at boot by gpu-profile.service"
     ;;
-  ultra-quiet)
-    apply_profile ultra-quiet "$w"
-    echo "ultra-quiet $w" > "$STATE"
-    echo "profile ultra-quiet $w saved; reapplied at boot by" \
-      "gpu-profile.service"
-    ;;
   apply)
-    # $STATE is one line: quiet, normal, or "ultra-quiet W"
-    p=normal w=
-    if [ -r "$STATE" ]; then read -r p w < "$STATE" || true; fi
-    echo "profile $p${w:+ $w}"
-    apply_profile "$p" "$w"
+    # $STATE's first word is the profile; anything after it is ignored.
+    p=normal
+    if [ -r "$STATE" ]; then read -r p _ < "$STATE" || true; fi
+    echo "profile $p"
+    apply_profile "$p"
     ;;
   set)
     set_limits "$2" "$3"
@@ -166,7 +147,7 @@ case "$1" in
   status)
     echo "saved:     $(cat "$STATE" 2>/dev/null || echo "normal (none saved)")"
     echo "power cap: $(( $(cat "$HW/power1_cap") / 1000000 )) W" \
-      "(ultra-quiet ${ULTRA_W} by default, quiet ${QUIET_W}," \
+      "(ultra-quiet ${ULTRA_W}, quiet ${QUIET_W}," \
       "normal ${NORMAL_W})"
     echo "max clock: $(cat "$FREQ/max_freq") MHz" \
       "(${NORMAL_MHZ} in every profile); now" \

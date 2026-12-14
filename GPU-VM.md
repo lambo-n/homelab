@@ -118,42 +118,48 @@ profile. The profile is independent of the mode: agent-3.8 mode can run quiet.
 |---|---|---|---|
 | `normal` | 275 W | 2,800 MHz | stock, full speed; the PSU fans run under sustained load |
 | `quiet` | 160 W | 2,800 MHz | delays the PSU fans, which still come on under long sustained load; ~16% slower generation than `normal` |
-| `ultra-quiet` | 80 W by default, any 50–275 W | 2,800 MHz | PSU fans stay off under interactive load; for Qwen 4 (A3B) models, not the dense 27B |
+| `ultra-quiet` | 100 W | 2,800 MHz | PSU fans stay off through hours of interactive load; for Qwen 4 (A3B) models, not the dense 27B |
 
 `normal` is stock rather than a middle cap because no middle cap keeps the
 PSU fans off, and a middle cap only delays them slightly more than stock does.
 `quiet` buys quiet for shorter bursts of work, not for sustained load.
 
-`ultra-quiet` at 80 W keeps the host near 288 W, close to the point where PSU 2
-wakes from Hot Spare ([`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise)),
-and the PSU fans stay off: ~25 minutes of interactive Hermes use on
-`uncensored-4-agent` never brought them on. The cost depends on the model.
-Qwen4-35B-A3B reads only ~3B parameters per token, so it still generates fast:
+`ultra-quiet` keeps the host near 320 W (median of
+`node_hwmon_power_average_watt{instance="pve"}`, the host's ACPI power meter),
+inside the range where PSU 2 wakes from Hot Spare
+([`HARDWARE.md`](HARDWARE.md#power-supplies-and-the-psu-fan-noise)), and the
+PSU fans stay off: 5½ hours of interactive Hermes use on `uncensored-4-agent`,
+up to 390k tokens of context, never brought them on. The cost depends on the
+model. Qwen4-35B-A3B reads only ~3B parameters per token, so it still
+generates fast:
 
-| `uncensored-4-agent` at 80 W | Generation | Prompt processing |
+| `uncensored-4-agent` at 100 W | Generation | `quiet` (160 W) |
 |---|---|---|
-| Short context (under 1k tokens) | ~40 tok/s | — |
-| 16k in context | ~33 tok/s | ~230–340 tok/s |
-| 77k in context | ~21 tok/s | ~230–340 tok/s |
+| Under 50k in context | ~50 tok/s | ~52 tok/s |
+| 100–150k | ~27 tok/s | ~43 tok/s |
+| 150–200k | ~23 tok/s | ~37 tok/s |
+| 250–300k | ~18 tok/s | ~31 tok/s |
+| 350–400k | ~14 tok/s | ~26 tok/s |
 
-Generation slows with context at about 25 ms per token plus 0.29 ms per
-1,000 tokens in context, so at 80 W a session near 400k generates at
-~7 tok/s. The dense 27B reads all 27B parameters per token and already falls
-to 9.3 tok/s at 120 W, so `ultra-quiet` suits it poorly.
+Generation slows with context at about 19 ms per token plus 0.14 ms per
+1,000 tokens in context. Prompt processing runs at ~236 tok/s on batches of
+1,000 tokens or more. The dense 27B reads all 27B parameters per token and
+already falls to 9.3 tok/s at 120 W, so `ultra-quiet` suits it poorly.
+Rates per request are in the `print_timing` lines of
+`journalctl -u llama-router`.
 
-`ultra-quiet` takes its cap as an argument and saves it with the profile, so
-a step down the caps is one command each, kept across reboots:
+Each profile is one command, kept across reboots:
 
 ```bash
-sudo gpu-profile ultra-quiet 100
+sudo gpu-profile ultra-quiet
 ```
 ```bash
 sudo gpu-profile quiet
 ```
 
-The card idles at ~44 W (from `hwmon/energy1_input`), so the lowest useful cap
-sits well above that; the driver publishes no minimum, and a cap the card
-clamps prints `asked … card reports …` and isn't saved.
+The card idles at ~44 W (from `hwmon/energy1_input`), so a useful cap sits
+well above that; the driver publishes no minimum, and a cap the card clamps
+prints `asked … card reports …`.
 
 > ⚠️ **`gpu-profile set W MHZ` isn't saved.** It's for experiments; the
 > saved profile comes back at the next boot or with `sudo gpu-profile apply`.
@@ -179,8 +185,8 @@ Checking it:
 |---|---|
 | `gpu-profile status` | `saved:` and `power cap:` / `max clock:` match the same row of the table above |
 | `sudo gpu-profile apply` | `profile <saved>` then `power cap … W, max clock … MHz` matching it; a value the card refused prints `asked … card reports …` and exits 1 |
-| `node_hwmon_power_cap_watt{instance="llm"}` in Prometheus | the saved profile's cap: `275`, `160`, or ultra-quiet's watts |
-| `systemctl status gpu-profile` after a VM reboot | `active (exited)`, log line `profile quiet`, `profile normal` or `profile ultra-quiet <W>` |
+| `node_hwmon_power_cap_watt{instance="llm"}` in Prometheus | the saved profile's cap: `275`, `160` or `100` |
+| `systemctl status gpu-profile` after a VM reboot | `active (exited)`, log line `profile ultra-quiet`, `profile quiet` or `profile normal` |
 
 ---
 

@@ -79,9 +79,9 @@ small, high-RPM fan that its own firmware runs either off or at full speed.
 iDRAC's fan settings don't drive it and IPMI doesn't report its speed. At the
 stock 275 W GPU cap the fans come on within seconds. A lower cap delays them:
 the PSU housing heats more slowly, but long sustained load can still bring them
-on (see [`GPU-VM.md`](GPU-VM.md) → *Fan noise and power profiles*). An 80 W
-cap (`ultra-quiet`) keeps the host near 288 W, and the fans stay off even when
-PSU 2 wakes briefly at that load. The fitted
+on (see [`GPU-VM.md`](GPU-VM.md) → *Fan noise and power profiles*). A 100 W
+cap (`ultra-quiet`) keeps the host near 320 W, with PSU 2 waking at times, and
+the fans stay off through hours of interactive use. The fitted
 fans are a good bit quieter than stock at full speed, but still noticeable. The
 B70's own fan is not a noise problem.
 
@@ -94,7 +94,9 @@ PSUs, which shed less heat at the same load. Long-run checks are open in
 [`archive/HARDWARE-FINDINGS.md`](archive/HARDWARE-FINDINGS.md#2026-12-04--quieter-psu-fans-fitted)
 (fans fitted) and
 [*2026-12-13*](archive/HARDWARE-FINDINGS.md#2026-12-13--hot-spare-and-psu-fans-at-160-w-and-80-w)
-(Hot Spare at 160 W and 80 W).
+(Hot Spare at 160 W and 80 W) and
+[*2026-12-14*](archive/HARDWARE-FINDINGS.md#2026-12-14--psu-fans-off-at-100-w)
+(100 W).
 
 > ⚠️ **The fitted fans draw about 40% less power than stock, so they probably
 > move less air**, and IPMI doesn't report the PSUs' internal temperature. Watch
