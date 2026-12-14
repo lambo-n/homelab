@@ -170,8 +170,8 @@ goals:
 
 agent:
   # Seconds without a streamed token before Hermes drops a request to a LAN
-  # server (default 900). Re-reading a 405k history at ~250 tok/s
-  # (gpu-profile ultra-quiet) takes ~27 min before the first token; the
+  # server (default 900). Re-reading qwen4-35b-agent's 381k compaction point at
+  # ~250 tok/s (gpu-profile ultra-quiet) takes ~25 min before the first token; the
   # stream's read timeout (HERMES_API_TIMEOUT, 1,800 s) caps this anyway.
   local_stream_stale_timeout: 1800
   # Tool calls per turn: 200, so a /goal turn can explore deeper in one turn.
@@ -249,9 +249,12 @@ compression:
   # spelled out).
   threshold_tokens: null
   # Per-model ratios, longest substring match wins. Only uncensored-4-agent
-  # (540,672) can go below the 0.75 floor for windows under 512K; 0.75 ≈ 405k.
+  # (540,672) can go below the 0.75 floor for windows under 512K. 0.647 ≈
+  # 350k, sized to the longest sessions in use; the other ~190k is headroom for
+  # the compaction request and for a large tool result. Qwen 4's quality
+  # between ~256k (its lower reported native window) and 350k is unmeasured.
   model_thresholds:
-    "uncensored-4-agent": 0.75
+    "uncensored-4-agent": 0.647
   # Tool-output pruning with no model call: off. It rewrites old tool results
   # in place, so llama-server's prompt cache misses and the whole history is
   # read again. On uncensored-4-agent nothing is reused (cache 0): a ~36k trim

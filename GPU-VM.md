@@ -577,10 +577,14 @@ History and the restore-test numbers:
   - compaction at 75% of each preset's window, with no absolute cap
     (`compression.threshold_tokens: null`; Hermes' default cap is 256,000):
     ~123k on `qwen3.8-27b-agent`, ~147k on `heretic-3.8-agent` and
-    `uncensored-4`, ~381k on `qwen4-35b-agent`, ~405k on
-    `uncensored-4-agent`. Hermes floors the ratio at 0.75 below 512K
-    windows, so only `uncensored-4-agent` could take a lower value from
-    `compression.model_thresholds`. The summariser reads at most ~40k tokens
+    `uncensored-4`, ~381k on `qwen4-35b-agent`. `uncensored-4-agent`
+    compacts at ~350k instead (0.647 in `compression.model_thresholds`),
+    sized to the longest sessions in use; the other ~190k of its 540,672
+    window is headroom for the compaction request itself and for a large
+    tool result. Qwen 4's quality between ~256k (the lower of its reported
+    native windows) and 350k is unmeasured, so degraded turns late in a
+    long session are the first thing to check. Hermes floors the ratio at 0.75 below 512K windows, so only
+    `uncensored-4-agent` can take a lower value. The summariser reads at most ~40k tokens
     (160,000 chars) of the region it compacts, sampled evenly, so a later
     compaction leans more on its anchor index and `session_search`.
     Tool-output pruning with no model call is off
@@ -603,7 +607,7 @@ History and the restore-test numbers:
     `extra_body` instead (⚠️ below);
   - 1,800 s without a streamed token before Hermes drops a request
     (`agent.local_stream_stale_timeout`, default 900), so re-reading a long
-    history on a slow card (`ultra-quiet`: ~27 min for 405k) isn't cut off.
+    history on a slow card (`ultra-quiet`: ~25 min for `qwen4-35b-agent`'s 381k) isn't cut off.
     It applies to every provider: Hermes runs a named provider as `custom`
     and looks per-provider timeouts up under that id, so
     `providers.<name>.request_timeout_seconds` is ignored;
@@ -847,10 +851,6 @@ History and the restore-test numbers:
   upgrade. In a session, `/supervisor off|on|status` switches it; its log is
   `~/.hermes/goal-supervisor/log.jsonl`.
 
-  | Check | Healthy |
-  |---|---|
-  | `hermes plugins list` | `goal-supervisor` `enabled`, source `user` |
-  | `/supervisor status` inside `hermes` | `Goal supervisor: ON (profile 'supervisor', timeout 240s)`, and `Reviews failed open in a row: 0 (escalates at 3)` after a finished review |
   **Git: a snapshot every turn, a commit when the review says so.** When the
   work agent's directory is in a git repository with at least one commit,
   the plugin snapshots the project's changed files after every `/goal`
@@ -882,12 +882,16 @@ History and the restore-test numbers:
   `"git": false` in a project's `goal-supervisor.json` for that project,
   and `commit_force_turns` / `commit_force_lines` there change the caps.
 
+  | Check | Healthy |
+  |---|---|
+  | `hermes plugins list` | `goal-supervisor` `enabled`, source `user` |
+  | `/supervisor status` inside `hermes` | `Goal supervisor: ON (profile 'supervisor', timeout 240s)`, and `Reviews failed open in a row: 0 (escalates at 3)` after a finished review |
+  | After `/goal` turns that edited files, in that repository: `git for-each-ref refs/goal-checkpoints` | one ref per turn that changed something |
+  | `grep '"git"' ~/.hermes/goal-supervisor/log.jsonl \| tail` | `"git": "commit"` lines on a `goal/…` or work branch, never `main`; no `commit_failed` |
 
   > ⚠️ **The "ask, don't guess" rules hold only where someone can answer.**
   > With no user (`hermes chat -q`, cron), `clarify` returns "not available"
   > and Qwen proceeds on a guess regardless of `coding_instructions`; one test
-  | After `/goal` turns that edited files, in that repository: `git for-each-ref refs/goal-checkpoints` | one ref per turn that changed something |
-  | `grep '"git"' ~/.hermes/goal-supervisor/log.jsonl \| tail` | `"git": "commit"` lines on a `goal/…` or work branch, never `main`; no `commit_failed` |
   > raised `qwen3.8-27b-agent` to a context that cannot load. Use those modes for
   > questions, not edits.
 
