@@ -6,4 +6,6 @@ After=llama-fast.service llama-router.service
 [Service]
 Type=oneshot
 # root: reads /etc/llama/api-keys and writes node_exporter's textfile directory.
+# /var/lib/llama-metrics keeps the all-time totals across reboots.
+StateDirectory=llama-metrics
 ExecStart=/usr/local/sbin/llama-metrics

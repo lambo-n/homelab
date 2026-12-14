@@ -1183,6 +1183,16 @@ collector) plus two textfile collectors:
   (`sd_stage_seconds{stage="encode|weights|sample|decode"}`,
   `sd_sampling_steps`, `sd_step_seconds`) are parsed from its journal, current
   run only. Busy covers every API, async `/sdcpp/v1` jobs included.
+  It also keeps all-time totals, `llm_tokens_generated_total{model}` and
+  `llm_images_generated_total{model="flux2-dev"}`, in
+  `/var/lib/llama-metrics/generated` (the unit's `StateDirectory`).
+  llama-server's counters restart at 0 on every load and Prometheus keeps
+  15 days, so neither can give an all-time figure. Each run adds the
+  counter's growth, or the whole counter when it went down (a reload). The
+  last value is kept while a model is unloaded, so a failed read can't count
+  anything twice. Tokens generated in the ≤15 s between a run and an
+  unload are missed. The totals count from 2026-11-29, the oldest data
+  Prometheus held when they were seeded.
 - `scripts/voice/whisper-proxy` sits between `wyoming-whisper` and
   `whisper-server`, timing every real transcription and classifying it GPU
   (SYCL, <1 s) or CPU fallback (≥1 s). whisper.cpp's server has no `/metrics`
@@ -1209,7 +1219,16 @@ generation* row shows the card mode, VRAM used, whether `sd-server` is
 generating, images and failures per 24 h, per-image wall time, and the last
 image's stage breakdown. The *Model: flux2-dev* row shows loaded / idle /
 busy, seconds per sampling step (from step 2; step 1 also builds the graph),
-prompt-encoding time, images per 24 h and the last image's wall time.
+prompt-encoding time, images generated all time and the last image's wall
+time. Every model row's *Tokens generated (all time)* panel reads the
+all-time totals above.
+
+Checking the all-time totals:
+
+| Check | Expected |
+|---|---|
+| `sudo cat /var/lib/llama-metrics/generated` twice, a minute apart, while a model generates | its `tokens:` total grows by about what it generated; the third column is llama-server's own counter |
+| `llm_tokens_generated_total` in Prometheus after a model reload | no drop, and growth resumes |
 
 ### Reboots
 

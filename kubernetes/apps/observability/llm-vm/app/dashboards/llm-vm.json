@@ -1205,13 +1205,13 @@
     },
     {
       "type": "stat",
-      "title": "Tokens generated (24h)",
+      "title": "Tokens generated (all time)",
       "id": 28,
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Across model reloads (increase() handles counter resets). flux2-dev: images saved by sd-proxy.",
+      "description": "Since the model was first used; history before 2026-11-29 was past Prometheus' 15-day retention. A running total kept on VM 105 by llama-metrics (/var/lib/llama-metrics/generated), across reloads and reboots. flux2-dev: images saved by sd-proxy.",
       "gridPos": {
         "h": 5,
         "w": 4,
@@ -1224,7 +1224,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(increase(llamacpp:tokens_predicted_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"}[24h]))",
+          "expr": "sum(llm_tokens_generated_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"})",
           "legendFormat": "tokens",
           "refId": "A",
           "range": false,
@@ -1235,7 +1235,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(increase(sd_images_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\"}[24h])) and on() llamacpp:model_loaded{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"flux2-dev\", model=\"$model\"}",
+          "expr": "sum(llm_images_generated_total{instance=\"llm\", job=\"scrapeConfig/observability/llm-node\", model=\"$model\"})",
           "legendFormat": "images",
           "refId": "B",
           "range": false,
