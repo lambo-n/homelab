@@ -671,11 +671,12 @@ History and the restore-test numbers:
     shows `<bound method …>`;
   - `verify_on_stop: false`: its nudges withheld replies and injected
     "[response interrupted]" markers mid-run;
-  - `reasoning_overrides` with effort `"off"` for `uncensored-4` and
-    `uncensored-4-agent`. Hermes sends `reasoning_effort: medium` by
-    default, and that GGUF's own template takes only `xhigh`/`high`/`low`/`off`
-    (only `off` with thinking disabled); anything else is a 400 on the first
-    request. For the same reason no side task uses `reasoning_effort: none`;
+  - `reasoning_effort: high` globally, and `reasoning_overrides` with effort
+    `"off"` for `uncensored-4` and `uncensored-4-agent`. Hermes sends
+    `reasoning_effort: medium` by default, and that GGUF's own template takes
+    only `xhigh`/`high`/`low`/`off` (only `off` with thinking disabled);
+    anything else is a 400 on the first request. For the same reason no side
+    task uses `reasoning_effort: none`;
   - a dangerous-command prompt waits for an answer (`approvals.timeout:
     31536000`, a year, the most Hermes accepts) instead of denying after
     300 s, so a `/goal` run stays parked on it;
@@ -891,9 +892,9 @@ History and the restore-test numbers:
   | Command | Healthy |
   |---|---|
   | `hermes doctor` | `auxiliary task routing resolves: … custom@192.168.50.107`, `Config version up to date (v46)`; only the npm warnings left |
-  | `hermes chat -q "Reply with just OK"`, then on `llm`: `curl -H "Authorization: Bearer …" localhost:8080/slots?model=qwen3.8-27b-agent` | `temperature` 0.7, `top_p` 0.8, `top_k` 20, `presence_penalty` 1.5, `n_ctx` 163840 |
+  | `sudo llm-mode uncensored-4` on `llm`, then `hermes chat -q "Reply with just OK"`, then on `llm`: `curl -H "Authorization: Bearer …" localhost:8080/slots?model=uncensored-4-agent` | `temperature` 0.7, `top_p` 0.8, `top_k` 20, `presence_penalty` 1.5, `n_ctx` 540672 |
   | `hermes -m heretic-3.8 chat -q "Reply with just OK"`, then the same `curl` with `?model=heretic-3.8` | the same sampling, `n_ctx` 65536 |
-  | `grep "API call" ~/.hermes/logs/agent.log` after that session | `model=heretic-3.8`, never `qwen3.8-27b-agent` |
+  | `grep "API call" ~/.hermes/logs/agent.log` after that session | `model=heretic-3.8`, never `uncensored-4-agent` |
   | `sudo llm-mode heretic-3.8` on `llm`, then `hermes -m heretic-3.8-agent chat -q "Reply with just OK"` and the `curl` with `?model=heretic-3.8-agent` | the same sampling, `n_ctx` 196608 |
   | `grep "Context file" ~/.hermes/logs/agent.log` after a session in `~/homelab` | no `blocked` line |
   | In an interactive `hermes` session: `/model heretic-3.8`, then any message | a reply, with no "could not reach" note on the switch |

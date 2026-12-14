@@ -21,9 +21,9 @@ model:
   # ctx-size in models.ini; any other preset takes its window from
   # providers.llama.models below (Hermes' floor is 64,000,
   # MINIMUM_CONTEXT_LENGTH).
-  default: qwen3.8-27b-agent
+  default: uncensored-4-agent
   provider: llama
-  context_length: 163840
+  context_length: 540672
 
 providers:
   llama:
@@ -181,9 +181,10 @@ agent:
   # Off: verification_required nudges withheld replies and injected
   # "[response interrupted]" markers mid-run.
   verify_on_stop: false
-  # Global reasoning_effort defaults to "medium". The uncensored-4 GGUF's own
-  # template takes only xhigh/high/low/off, and only "off" with
-  # enable_thinking: false; anything else is a 400 on the first request.
+  # Global reasoning_effort: Hermes' default is "medium", which the
+  # uncensored-4 GGUF's own template rejects with a 400 (it takes only
+  # xhigh/high/low/off, and only "off" with enable_thinking: false).
+  reasoning_effort: high
   reasoning_overrides:
     uncensored-4:
       enabled: true
