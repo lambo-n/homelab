@@ -624,15 +624,23 @@ History and the restore-test numbers:
     scrub apply to each call, and Hermes' defaults cap it at 300 s, 50 tool
     calls and 50 KB of output (`code_execution.*`). Within a script, though,
     a search result can reach `terminal` without the model reading it first.
-    The session keeps one Python kernel, so variables carry between calls.
-    `vision_analyze`
-    goes to the session's own preset (`auxiliary.vision`), like the side
-    tasks above. llama-server takes images only when the preset loads an
-    `mmproj` (vision projector): the four Qwen3.8-27B presets do (*The four
-    Qwen3.8-27B presets read images* above); on `chat`, `humanizer` and the
-    Qwen 4 presets the tool returns an error. Check with
-    `/props?model=qwen3.8-27b-agent` (with the API key):
-    `"modalities":{"vision":true}`;
+    The session keeps one Python kernel, so variables carry between calls;
+  - images, pasted or through `vision_analyze`, read by Tesseract OCR on the
+    machine running Hermes, on its CPU
+    ([`vision-ocr-backend.patch`](scripts/llm/hermes/patches/vision-ocr-backend.patch)
+    adds `auxiliary.vision.backend: ocr`), so an image never loads, waits
+    for or evicts a preset, and reads the same on every one. The model gets
+    the image's text only, never a description of the picture. Before OCR
+    the image is made grayscale, flipped to dark-on-light when its
+    background is dark, and upscaled 2–3× when under 2,560 px wide, because
+    Tesseract misreads small light-on-dark console text. Pillow decodes the
+    image and Tesseract parses only the PNG Pillow writes; unlike the `llm`
+    CLI's `ocr_url`, nothing runs in a sandbox. Tesseract and its English
+    data are per machine, and `install.sh` warns when either is missing.
+    Check: paste a screenshot of a terminal; the analysis starts with
+    `Text read from the image by OCR`, and `~/.hermes/logs/agent.log`
+    shows `Reading image text with tesseract` and no `Auxiliary vision`
+    line;
   - `goals.max_turns: 20` turns per `/goal`, and `agent.max_turns: 200` tool
     calls per turn, with `tool_loop_guardrails` stopping a turn after 4
     identical failures or 6 failures of one tool. A successful call repeated

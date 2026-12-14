@@ -200,6 +200,14 @@ if [[ -x $STUDIO_MCP ]]; then
   homes+=("$ROBLOX_HOME")
 fi
 
+# config.yaml's auxiliary.vision.backend: ocr reads pasted images with this
+# machine's Tesseract. Installing it is the owner's step (needs sudo).
+if ! command -v tesseract >/dev/null; then
+  echo "warning: tesseract missing, so Hermes can't read images: sudo pacman -S tesseract tesseract-data-eng (Arch) or sudo apt install tesseract-ocr (Ubuntu)" >&2
+elif ! tesseract --list-langs 2>/dev/null | grep -qx eng; then
+  echo "warning: tesseract has no English data: sudo pacman -S tesseract-data-eng (Arch) or sudo apt install tesseract-ocr-eng (Ubuntu)" >&2
+fi
+
 install -D -m 755 "$HERE/../humanize" "$HOME/.local/bin/humanize"
 echo "humanize command installed"
 

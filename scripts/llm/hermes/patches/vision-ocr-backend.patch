@@ -1,0 +1,177 @@
+diff --git a/tools/vision_tools.py b/tools/vision_tools.py
+index 7df14bb..153d040 100644
+--- a/tools/vision_tools.py
++++ b/tools/vision_tools.py
+@@ -784,11 +784,92 @@ async def _run_analysis(
+                     logger.warning("Could not delete temporary file: %s", cleanup_error, exc_info=True)
+ 
+ 
++# Local patch (homelab: scripts/llm/hermes/patches/vision-ocr-backend.patch).
++# auxiliary.vision.backend: ocr reads an image's text with Tesseract on the CPU instead
++# of sending the image to a vision model, so a paste or vision_analyze call never loads,
++# waits for or evicts a model. auxiliary.vision.ocr_lang picks the language (eng).
++_OCR_TIMEOUT_S = 60
++_OCR_MAX_PIXELS = 40_000_000
++
++
++def _vision_backend_is_ocr() -> bool:
++    return str(_cfg_auxiliary("vision", "backend", default="") or "").strip().lower() == "ocr"
++
++
++def _ocr_image_text(src: Path, dst: Path, lang: str) -> str:
++    """Tesseract's text for the image at ``src``. Pillow decodes it and writes ``dst``, a
++    grayscale PNG with light-on-dark text flipped to dark-on-light and small text upscaled,
++    which is what Tesseract reads best; Tesseract itself only ever parses that PNG."""
++    import re
++    import shutil
++    import subprocess
++    from PIL import Image, ImageOps, ImageStat
++
++    exe = shutil.which("tesseract")
++    if not exe:
++        raise RuntimeError("tesseract is not installed (auxiliary.vision.backend: ocr needs it)")
++    with Image.open(src) as im:
++        im.seek(0)
++        if im.mode in ("RGBA", "LA", "PA", "P"):
++            rgba = im.convert("RGBA")
++            im = Image.new("RGBA", rgba.size, "white")
++            im.alpha_composite(rgba)
++        gray = im.convert("L")
++    if ImageStat.Stat(gray).mean[0] < 128:  # dark theme: terminals, consoles, IDEs
++        gray = ImageOps.invert(gray)
++    w, h = gray.size
++    scale = 3 if w <= 1280 else 2 if w <= 2560 else 1
++    while scale > 1 and w * h * scale * scale > _OCR_MAX_PIXELS:
++        scale -= 1
++    if scale > 1:
++        gray = gray.resize((w * scale, h * scale), Image.LANCZOS)
++    ImageOps.autocontrast(gray, cutoff=1).save(dst, "PNG")
++    try:
++        proc = subprocess.run(
++            [exe, str(dst), "stdout", "-l", lang, "--psm", "3"],
++            capture_output=True, timeout=_OCR_TIMEOUT_S)
++    except subprocess.TimeoutExpired:
++        raise RuntimeError(f"tesseract timed out after {_OCR_TIMEOUT_S} s")
++    if proc.returncode != 0:
++        err = proc.stderr.decode("utf-8", "replace").strip()[-300:]
++        hint = (f" (no '{lang}' language data: tesseract-data-{lang} on Arch, "
++                f"tesseract-ocr-{lang} on Debian/Ubuntu)") if "Failed loading language" in err else ""
++        raise RuntimeError(f"tesseract failed: {err}{hint}")
++    text = "\n".join(line.rstrip() for line in proc.stdout.decode("utf-8", "replace").splitlines())
++    return re.sub(r"\n{3,}", "\n\n", text).strip()
++
++
++async def _vision_analyze_ocr(image_url: str, user_prompt: str, task_id: Optional[str],
++                              region: Optional[list]) -> str:
++    """vision_analyze_tool's result shape, with OCR text as the analysis."""
++    lang = str(_cfg_auxiliary("vision", "ocr_lang", default="eng") or "eng").strip()
++
++    async def stage(prompt: str, debug_call_data: dict, temp_paths: list) -> tuple:
++        prepared = await _prepare_image(image_url, task_id, region, validate_decode=True)
++        temp_paths.append(prepared.path)
++        png = prepared.path.with_name(prepared.path.stem + "-ocr.png")
++        temp_paths.append(png)
++        logger.info("Reading image text with tesseract (%.1f KB, lang=%s)", prepared.size_bytes / 1024, lang)
++        text = await _run_encode_on_cpu_executor(_ocr_image_text, prepared.path, png, lang)
++        debug_call_data["image_size_bytes"] = prepared.size_bytes
++        if not text:
++            return ("OCR (Tesseract) found no text in this image. Image analysis here is OCR only, "
++                    "so nothing but text can be read from an image."), None
++        return ("Text read from the image by OCR (Tesseract). This is the image's text only, with no "
++                "description of anything else in it; OCR can misread characters, so treat odd "
++                f"spellings and digits with care.\n\n{text}"), None
++
++    return await _run_analysis("image", image_url, user_prompt, None, stage)
++
++
+ async def vision_analyze_tool(
+     image_url: str, user_prompt: str, model: str = None,
+     task_id: Optional[str] = None, region: Optional[list] = None) -> str:
+     """Describe an image (URL, local path, data: URL) with the auxiliary vision LLM. ``user_prompt``
+     is pre-formatted by the caller. Temp images live under $HERMES_HOME/cache/vision/."""
++    if _vision_backend_is_ocr():
++        return await _vision_analyze_ocr(image_url, user_prompt, task_id, region)
++
+     async def stage(prompt: str, debug_call_data: dict, temp_paths: list) -> tuple:
+         prepared = await _prepare_image(image_url, task_id, region, validate_decode=False)
+         temp_paths.append(prepared.path)
+@@ -912,6 +993,8 @@ def _configured_aux_model(sections: tuple, env_vars: tuple) -> Optional[str]:
+ async def _handle_vision_analyze(args: Dict[str, Any], **kw: Any) -> str:
+     image_url, question, region = args.get("image_url", ""), args.get("question", ""), args.get("region")
+     task_id = kw.get("task_id")
++    if _vision_backend_is_ocr():  # before the native path: OCR replaces the model entirely
++        return await _vision_analyze_ocr(image_url, question, task_id, region)
+     # No concurrency gate around the whole analysis — the CPU burst is bounded inside the
+     # encode/resize step, so multi-image fan-out keeps full request concurrency.
+     if _should_use_native_vision_fast_path():
+diff --git a/tests/tools/test_vision_ocr.py b/tests/tools/test_vision_ocr.py
+new file mode 100644
+index 0000000..60aae2b
+--- /dev/null
++++ b/tests/tools/test_vision_ocr.py
+@@ -0,0 +1,65 @@
++"""auxiliary.vision.backend: ocr (homelab patch vision-ocr-backend.patch)."""
++import asyncio
++import json
++import shutil
++import subprocess
++from pathlib import Path
++
++from PIL import Image
++
++import tools.vision_tools as vt
++
++
++def _fake_tesseract(seen):
++    def run(cmd, capture_output, timeout):
++        with Image.open(cmd[1]) as im:
++            seen.update(size=im.size, mode=im.mode, mean=sum(im.getdata()) / (im.width * im.height))
++        seen["cmd"] = cmd
++        return subprocess.CompletedProcess(cmd, 0, stdout=b"hello  \n\n\n\nworld\n", stderr=b"")
++    return run
++
++
++def test_dark_screenshot_is_inverted_upscaled_and_read(tmp_path, monkeypatch):
++    src = tmp_path / "dark.png"
++    img = Image.new("RGB", (400, 100), "black")
++    img.paste((255, 255, 255), (10, 40, 60, 50))  # some light "text"
++    img.save(src)
++    seen = {}
++    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/tesseract")
++    monkeypatch.setattr(subprocess, "run", _fake_tesseract(seen))
++    text = vt._ocr_image_text(src, tmp_path / "out.png", "eng")
++    assert text == "hello\n\nworld"
++    assert seen["size"] == (1200, 300) and seen["mode"] == "L"
++    assert seen["mean"] > 128  # dark background flipped to light
++    assert seen["cmd"][2:] == ["stdout", "-l", "eng", "--psm", "3"]
++
++
++def test_missing_language_data_names_the_package(tmp_path, monkeypatch):
++    src = tmp_path / "a.png"
++    Image.new("RGB", (50, 20), "white").save(src)
++    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/tesseract")
++    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
++        cmd, 1, stdout=b"", stderr=b"Failed loading language 'eng'"))
++    try:
++        vt._ocr_image_text(src, tmp_path / "o.png", "eng")
++    except RuntimeError as e:
++        assert "tesseract-data-eng" in str(e)
++    else:
++        raise AssertionError("expected RuntimeError")
++
++
++def test_ocr_backend_skips_the_vision_model(tmp_path, monkeypatch):
++    src = tmp_path / "shot.png"
++    Image.new("RGB", (300, 80), "white").save(src)
++    monkeypatch.setattr(vt, "_cfg_auxiliary", lambda *k, default=None: {
++        ("vision", "backend"): "ocr", ("vision", "ocr_lang"): "eng"}.get(k, default))
++    monkeypatch.setattr(vt, "_should_use_native_vision_fast_path", lambda: (_ for _ in ()).throw(AssertionError("native path")))
++    async def no_llm(**kw):
++        raise AssertionError("vision model called")
++    monkeypatch.setattr(vt, "async_call_llm", no_llm)
++    monkeypatch.setattr(vt, "_ocr_image_text", lambda src, dst, lang: "Settings Date header")
++    out = json.loads(asyncio.run(vt._handle_vision_analyze({"image_url": str(src), "question": "what?"})))
++    assert out["success"] is True
++    assert out["analysis"].endswith("Settings Date header")
++    out = json.loads(asyncio.run(vt.vision_analyze_tool(str(src), "Describe everything")))
++    assert out["success"] is True and "OCR" in out["analysis"]

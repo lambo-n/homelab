@@ -132,10 +132,15 @@ auxiliary:
       max_tokens: 4096
   title_generation:
     enabled: false
-  # vision_analyze on the same preset: llama-server reads images only when
-  # the preset loads an mmproj (vision projector) file in models.ini.
-  # Screenshots are resized to ~960 px wide before analysis (~1k image tokens).
+  # Pasted images and vision_analyze: Tesseract OCR on the machine running
+  # Hermes, CPU only, so an image never loads, waits for or evicts a model.
+  # backend and ocr_lang come from patches/vision-ocr-backend.patch; the
+  # result is the image's text only, never a description of the picture.
+  # provider/timeout apply only with backend unset (the session's preset,
+  # which reads images only when it loads an mmproj in models.ini).
   vision:
+    backend: ocr
+    ocr_lang: eng
     provider: llama
     timeout: 120
 
