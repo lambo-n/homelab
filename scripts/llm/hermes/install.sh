@@ -111,6 +111,10 @@ with open(config) as f:
     base = yaml.load(f)
 with open(overlay) as f:
     extra = yaml.load(f)
+# Keep "off" quoted: Hermes reads config.yaml with PyYAML (YAML 1.1), where a
+# bare off is the boolean false, and a reasoning_overrides effort of false
+# matches nothing, so the global effort applies instead.
+yaml.preserve_quotes = True
 
 def merge(dst, src):
     for key, value in src.items():
