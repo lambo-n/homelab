@@ -16,7 +16,8 @@ about such a topic. Repeated steers also escalate (no loops), as does one turn f
 FOCUS_ESCALATE_TURNS turns.
 
 Per project, beside MEMORY.md and goal.md in the work agent's cwd (both optional):
-  goal-supervisor.json  {"reserved": [["<regex>", "<why>"], ...]}: more topics only the user decides
+  goal-supervisor.json  {"reserved": [["<regex>", "<why>"], ...]}: more topics only the user decides; also the
+                        git settings ("git", "commit_exclude", "push", "push_exclude", ...)
   goal-supervisor.md    standing decisions and extra escalation rules, put into every review prompt
 
 Thinking sessions (the llama-think provider, enable_thinking: true) are reviewed only when a turn shows trouble
@@ -30,7 +31,8 @@ MAX_CONSECUTIVE_FAILOPEN reviews in a row that time out, error or act too late e
 Git (when the work agent's cwd is in a git repo with a commit): every turn is snapshotted under
 refs/goal-checkpoints/ before the review; the review's "commit" (yes | wip | no) or a hard cap (GIT_FORCE_TURNS
 snapshots / GIT_FORCE_LINES lines) turns the snapshots since the last commit into one commit, never on main/master or
-a detached HEAD, with a deny list for secrets, big files and submodules. See _git_checkpoint.
+a detached HEAD, with a deny list for secrets, big files and submodules. See _git_checkpoint. With "push": true in
+goal-supervisor.json, finished work is also squashed to a goal-review/ branch with a draft PR. See _push_for_review.
 
 Tool-call guard (pre_tool_call): identical calls past a per-turn limit are blocked; re-sending a blocked call
 interrupts the turn with a nudge, and the FORCE_END_AFTER_INTERRUPTS-th such interrupt in a row for the same call
@@ -43,6 +45,7 @@ import json
 import logging
 import fnmatch
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -464,6 +467,7 @@ def _escalate(cli, mgr, why: str, question: str) -> None:
     if question.strip():
         _say(f"   Question for you: {_clip(question.strip(), 600)}")
     _say("   Answer the agent, then /goal resume.  (log: ~/.hermes/goal-supervisor/escalations.md)")
+    _push_async("paused")
 
 
 def _fail_open(cli, mgr, base: dict, reason: str, **extra) -> None:
@@ -1094,6 +1098,8 @@ def _make_turn_start(ctx):
         try:
             mgr = cli._get_goal_manager() if cli is not None else None
             if mgr is not None and mgr.is_active():
+                _git_checkpoint(Path(os.environ.get("TERMINAL_CWD") or os.getcwd()), _kw.get("session_id"),
+                                mgr.state.turns_used, "Tree before the turn ran.", start=True)
                 parts = [_memory_reminder()]
                 key = _goal_key(_kw.get("session_id"), mgr.state.goal)
                 f = _current_focus(key)
@@ -1152,13 +1158,15 @@ def _trouble_signals(response: str, had_tools: bool, mem_changed: bool | None, f
 
 # ---------------------------------------------------------------- git checkpoints and commits
 # Every /goal turn the plugin (not the model) snapshots the project's working tree into a side ref under
-# CHECKPOINT_NS, so a bad turn can be rolled back whatever the review decided. The supervisor only decides when the
-# snapshots since the last commit become one commit on the branch ("commit": yes | wip | no); GIT_FORCE_TURNS
+# CHECKPOINT_NS, so a bad turn can be rolled back whatever the review decided. It also snapshots at the start of a
+# turn ("-start" refs): Hermes skips post_llm_call on an interrupted turn, so this is what saves that turn's edits,
+# and the user's own between turns. Only end-of-turn snapshots count toward GIT_FORCE_TURNS. The supervisor only
+# decides when the snapshots since the last commit become one commit on the branch ("commit": yes | wip | no); GIT_FORCE_TURNS
 # snapshots or GIT_FORCE_LINES changed lines commit without asking it, so a supervisor that keeps saying "no" can't
 # let work pile up. A failed, skipped or timed-out review still gets the snapshot and the hard cap. The model never
 # runs git: staging is the deny list below, commits run the repo's hooks (never --no-verify), never land on
 # main/master/the remote's default branch or a detached HEAD (a goal/<date> branch is created first), and nothing
-# is pushed. Rollback to a turn: git restore --source=<checkpoint ref> -- <paths> (git for-each-ref CHECKPOINT_NS).
+# is pushed unless the project opts in (_push_for_review). Rollback to a turn: git restore --source=<checkpoint ref> -- <paths> (git for-each-ref CHECKPOINT_NS).
 GIT_ENABLED = os.environ.get("GOAL_SUPERVISOR_GIT", "1") != "0"
 GIT_FORCE_TURNS = int(os.environ.get("GOAL_SUPERVISOR_GIT_FORCE_TURNS", "5"))    # snapshots since the last commit
 GIT_FORCE_LINES = int(os.environ.get("GOAL_SUPERVISOR_GIT_FORCE_LINES", "300"))  # lines changed since the last commit
@@ -1183,10 +1191,11 @@ def _project_config() -> dict:
         return {}
 
 
-def _git(root: Path, *args, input: str | None = None, env: dict | None = None, check: bool = True) -> str:
+def _git(root: Path, *args, input: str | None = None, env: dict | None = None, check: bool = True,
+         timeout: int = GIT_TIMEOUT) -> str:
     e = {**os.environ, "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0", **(env or {})}
     p = subprocess.run(["git", "-C", str(root), *args], input=input, env=e, capture_output=True, text=True,
-                       timeout=GIT_TIMEOUT, stdin=None if input is not None else subprocess.DEVNULL)
+                       timeout=timeout, stdin=None if input is not None else subprocess.DEVNULL)
     if check and p.returncode != 0:
         raise RuntimeError(f"git {args[0]}: {(p.stderr or p.stdout).strip()[:400] or f'exit {p.returncode}'}")
     return p.stdout
@@ -1204,11 +1213,16 @@ def _git_root(cwd: Path) -> Path | None:
         return None
 
 
+def _deny_glob(rel: str, pats: list) -> str | None:
+    name = os.path.basename(rel)
+    return next((f"matches {pat}" for pat in pats if fnmatch.fnmatch(rel if "/" in pat else name, pat)), None)
+
+
 def _git_deny_reason(root: Path, rel: str, extra: list) -> str | None:
     name = os.path.basename(rel)
-    for pat in _GIT_DENY + extra:
-        if fnmatch.fnmatch(rel if "/" in pat else name, pat):
-            return f"matches {pat}"
+    why = _deny_glob(rel, _GIT_DENY + extra)
+    if why:
+        return why
     p = root / rel
     try:
         if p.is_symlink() or not p.is_file():
@@ -1272,9 +1286,10 @@ def _ref_safe(s) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", str(s or "session")).strip(".-")[:80] or "session"
 
 
-def _git_checkpoint(cwd: Path, session_id, turn: int, summary: str) -> dict | None:
+def _git_checkpoint(cwd: Path, session_id, turn: int, summary: str, start: bool = False) -> dict | None:
     """Snapshot this turn's tree under CHECKPOINT_NS (when it changed) and describe the changes since HEAD.
-    None when the git step is off, cwd isn't in a repo with a commit, or git fails (logged; the review goes on)."""
+    start: taken before the turn runs; only the snapshot, returns None. Also None when the git step is off, cwd
+    isn't in a repo with a commit, or git fails (logged; the review goes on)."""
     cfg = _project_config()
     if not GIT_ENABLED or cfg.get("git") is False:
         return None
@@ -1288,22 +1303,25 @@ def _git_checkpoint(cwd: Path, session_id, turn: int, summary: str) -> dict | No
         head, head_tree, tree, skipped = _git_snapshot(root, scope, extra)
         since = [c for c in _git_checkpoints(root) if c["parent"] == head]
         if tree != head_tree and (not since or since[-1]["tree"] != tree):
-            msg = (f"goal checkpoint: turn {turn}\n\n{_clip(summary or '', 1500)}\n\n"
+            msg = (f"goal checkpoint: {'before ' if start else ''}turn {turn}\n\n{_clip(summary or '', 1500)}\n\n"
                    f"Goal-Session: {session_id}")
             sha = _git(root, "commit-tree", tree, "-p", head, "-F", "-", input=msg).strip()
-            ref = f"{CHECKPOINT_NS}/{_ref_safe(session_id)}/{int(time.time())}-t{int(turn or 0):04d}"
+            ref = f"{CHECKPOINT_NS}/{_ref_safe(session_id)}/{int(time.time())}-t{int(turn or 0):04d}{'-start' if start else ''}"
             _git(root, "update-ref", ref, sha)
             since.append({"sha": sha, "tree": tree, "parent": head, "ts": int(time.time()), "ref": ref})
+        if start:
+            return None
         changed = tree != head_tree
+        turns = sum(not c["ref"].endswith("-start") for c in since)
         short = _git(root, "diff", "--shortstat", head_tree, tree) if changed else ""
-        cp = {"root": root, "head": head, "tree": tree, "changed": changed, "since": len(since) if changed else 0,
+        cp = {"root": root, "head": head, "tree": tree, "changed": changed, "since": max(turns, 1) if changed else 0,
               "lines": sum(int(n) for n in re.findall(r"(\d+) (?:insertion|deletion)", short)),
               "stat": _git(root, "diff", "--stat=100", "--stat-count=40", head_tree, tree) if changed else "",
               "skipped": skipped, "session": session_id,
               "branch": _git(root, "symbolic-ref", "-q", "--short", "HEAD", check=False).strip() or None,
               "last": _git(root, "log", "-1", "--format=%h %s (%cr)").strip(),
               "force_turns": int(cfg.get("commit_force_turns") or GIT_FORCE_TURNS),
-              "force_lines": int(cfg.get("commit_force_lines") or GIT_FORCE_LINES)}
+              "force_lines": int(cfg.get("commit_force_lines") or GIT_FORCE_LINES), "push": cfg.get("push") is True}
         if skipped:
             _log({"git": "skipped", "paths": [f"{p} ({why})" for p, why in skipped[:30]]})
         return cp
@@ -1319,6 +1337,9 @@ def _git_block(cp: dict | None) -> str:
     branch = cp["branch"] or "(detached HEAD)"
     text = (f"\n## Git (the plugin snapshots the tree every turn; you decide when the snapshots become a commit)\n"
             f"Branch: {branch}. Last commit: {cp['last']}\n")
+    if cp["push"]:
+        text += ("Pushing is on for this project: the plugin itself squashes commits you marked \"yes\" to a review "
+                 "branch and a draft PR, so a \"yes\" may leave this machine. Don't escalate for that.\n")
     if not cp["changed"]:
         return text + "No uncommitted changes in the project: set \"commit\" to \"no\".\n"
     text += (f"Turns with changes since the last commit: {cp['since']}; lines changed: {cp['lines']}. At "
@@ -1399,6 +1420,293 @@ def _git_apply(cp: dict | None, result: dict | None) -> None:
         done = _git_commit(cp, message, why)
         if done:
             _say(f"📦 Supervisor committed {done} ({why}): {_clip(message.splitlines()[0], 120)}")
+            if (result or {}).get("commit") == "yes":
+                _push_async("yes")
+
+
+# ---------------------------------------------------------------- squash and push for review
+# Off unless the project's goal-supervisor.json has "push": true. The supervisor's "commit": "yes" says work is ready;
+# the plugin decides the rest. A push happens when the goal finishes, when a "yes" commit makes "push_min_commits"
+# unpushed commits, or when the goal pauses for the user with a "yes" commit unpushed; never for wip commits or caps.
+# Each push is ONE squashed commit on goal-review/<branch> (git commit-tree: no checkout, the goal branch and working
+# tree stay as they are) plus a draft PR the user merges. Never main, never forced. "push_exclude" globs keep the
+# default branch's version. A denied file, a secret-scan hit or any error blocks the push. State lives in two local
+# refs per goal branch: PUSHED_NS (last pushed squash commit) and PUSHING_NS (written before a push, so one cut off by
+# an exit is recognised next time).
+PUSH_MIN_COMMITS = 3
+PUSH_TIMEOUT = 180
+REVIEW_PREFIX = "goal-review/"
+PUSHED_NS, PUSHING_NS = "refs/goal-pushed", "refs/goal-pushing"
+_YES_TRAILER = "Committed-By: hermes goal-supervisor (supervisor: yes)"
+_push_lock = threading.Lock()
+_SECRET_RES = [(name, re.compile(rx)) for name, rx in [
+    ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY|AGE-SECRET-KEY-1[0-9A-Z]{20}"),
+    ("GitHub token", r"\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}"),
+    ("GitLab token", r"\bglpat-[A-Za-z0-9_-]{18,}"),
+    ("AWS key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("Google key", r"\bAIza[0-9A-Za-z_-]{35}"),
+    ("Slack token", r"\bxox[abeprs]-[A-Za-z0-9-]{10,}"),
+    ("API key", r"\b(?:sk|rk|pk)[-_](?:[a-z]+[-_])*[A-Za-z0-9_-]{24,}|\bhf_[A-Za-z0-9]{30,}"),
+    ("JWT", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."),
+    ("Roblox cookie", r"_\|WARNING:-DO-NOT-SHARE"),
+    ("Discord webhook", r"discord(?:app)?\.com/api/webhooks/\d+/[\w-]{20,}"),
+    ("authorization header", r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9+/_.=-]{24,}"),
+    ("password in a URL", r"[a-z][a-z0-9+.-]*://[^\s/:@'\"]+:[^\s/@'\"]{3,}@"),
+]]
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)(?:passw(?:or)?d|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|cookie|credential)[\w-]*[\"']?\s*[:=]\s*"
+    r"[\"']?([A-Za-z0-9+/_.=-]{16,})")
+
+
+class _PushBlocked(Exception):
+    """The push must not happen; the message says why (never the matched text)."""
+
+
+def _secret_kind(line: str) -> str | None:
+    for name, rx in _SECRET_RES:
+        if rx.search(line):
+            return name
+    for m in _SECRET_ASSIGN_RE.finditer(line):
+        v = m.group(1)
+        entropy = -sum(n / len(v) * math.log2(n / len(v)) for n in (v.count(c) for c in set(v)))
+        if entropy >= 3.5 and re.search(r"\d", v) and re.search(r"[A-Za-z]", v) and not v.lower().startswith("0x"):
+            return "a secret-looking assignment"
+    return None
+
+
+def _push_scan(root: Path, old: str, new: str, message: str, allow: list) -> None:
+    """Raise _PushBlocked when an added line, a path or the message looks like a secret. Binary files are scanned as
+    text. "push_scan_allow" regexes (matched against the line) clear a false positive."""
+    p = subprocess.run(["git", "-C", str(root), "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+                        "--text", "-U0", old, new], capture_output=True, timeout=GIT_TIMEOUT, stdin=subprocess.DEVNULL)
+    if p.returncode != 0:
+        raise RuntimeError("git diff failed for the secret scan")
+    allow_res = [re.compile(a) for a in allow]
+    hits, path, in_hunk = set(), "?", False
+    lines = [("the commit message", l) for l in message.split("\n")]
+    for l in p.stdout.decode("utf-8", "replace").replace("\0", "").split("\n"):
+        if l.startswith("diff --git "):
+            in_hunk = False
+        elif l.startswith("@@"):
+            in_hunk = True
+        elif not in_hunk and l.startswith("+++ "):
+            path = l[4:].strip().strip('"').removeprefix("b/")
+            lines.append((path, path))
+        elif in_hunk and l.startswith("+"):
+            lines.append((path, l[1:]))
+    for where, l in lines:
+        kind = _secret_kind(l)
+        if kind and not any(a.search(l) for a in allow_res):
+            hits.add(f"{where}: {kind}")
+    if hits:
+        raise _PushBlocked("the secret scan matched " + "; ".join(sorted(hits)[:10]))
+
+
+def _push_tree(root: Path, base: str, head: str, exclude: list) -> tuple[str, list]:
+    """(tree, left out): head's tree with the excluded paths as they are in base. Raises _PushBlocked when a path the
+    plugin would never stage got into the branch through someone else's commit."""
+    raw = _git(root, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", base, head).split("\0")
+    restore, denied = [], []
+    for meta, rel in zip(raw[0::2], raw[1::2]):
+        old_mode, mode, old_sha, sha, _ = meta.lstrip(":").split()
+        if _deny_glob(rel, exclude):
+            restore.append((old_mode, old_sha, rel))
+        elif mode not in ("000000", "160000"):   # not a deletion or a submodule
+            why = _deny_glob(rel, _GIT_DENY)
+            if not why and int(_git(root, "cat-file", "-s", sha)) > GIT_MAX_FILE_BYTES:
+                why = f"over {GIT_MAX_FILE_BYTES // 1048576} MiB"
+            if not why and ".sops." in os.path.basename(rel) and not _SOPS_META_RE.search(
+                    _git(root, "cat-file", "blob", sha)):
+                why = "a SOPS file without SOPS metadata"
+            if why:
+                denied.append(f"{rel} ({why})")
+    if denied:
+        raise _PushBlocked("the branch has files that are never pushed: " + "; ".join(denied[:10]))
+    if not restore:
+        return _git(root, "rev-parse", f"{head}^{{tree}}").strip(), []
+    env = {"GIT_INDEX_FILE": _git_index(root)["GIT_INDEX_FILE"] + "-push"}
+    _git(root, "read-tree", head, env=env)
+    _git(root, "update-index", "-z", "--index-info", env=env, input="".join(
+        f"{'0' if m == '000000' else m} {s}\t{rel}\0" for m, s, rel in restore))
+    return _git(root, "write-tree", env=env).strip(), [rel for _, _, rel in restore]
+
+
+def _plain(s: str) -> str:
+    """Commit text for GitHub without @mentions, issue references ("fixes #1" closes it) or code fences."""
+    return re.sub(r"(?<!\w)([@#])(?=\w)", r"\1 ", s).replace("`", "'")
+
+
+def _gh(root: Path, *args, input: str | None = None) -> str:
+    p = subprocess.run(["gh", *args], cwd=root, input=input, capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                       env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+                       stdin=None if input is not None else subprocess.DEVNULL)
+    if p.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:2])}: {(p.stderr or p.stdout).strip()[:400]}")
+    return p.stdout
+
+
+def _trailer(root: Path, commit: str, key: str) -> str:
+    return _git(root, "log", "-1", f"--format=%(trailers:key={key},valueonly)", commit).strip()
+
+
+def _remote_tip(root: Path, branch: str) -> str:
+    return (_git(root, "ls-remote", "origin", f"refs/heads/{branch}").split() or [""])[0]
+
+
+def _review_pr(root: Path, branch: str) -> dict | None:
+    """The newest PR from branch, an open one first."""
+    prs = [p for p in json.loads(_gh(root, "pr", "list", "--head", branch, "--state", "all", "--json",
+                                     "number,state,url,isCrossRepository")) if not p["isCrossRepository"]]
+    return max(prs, key=lambda p: (p["state"] == "OPEN", p["number"]), default=None)
+
+
+def _open_pr(root: Path, branch: str, default: str, commit: str, left_out: list) -> str:
+    title, _, body = _git(root, "log", "-1", "--format=%B", commit).strip().partition("\n")
+    fence = "```"
+    text = ("Squashed from a Hermes /goal run by the goal-supervisor plugin. \"checked\" is the supervisor model's own "
+            f"judgement, not a CI result.\n\n{fence}\n{body.strip()}\n{fence}\n")
+    if left_out:
+        text += f"\nLeft out (push_exclude):\n\n{fence}\n" + "\n".join(_plain(p) for p in left_out[:20]) + f"\n{fence}\n"
+    return _gh(root, "pr", "create", "--draft", "--head", branch, "--base", default, "--title", title,
+               "--body-file", "-", input=text).strip().splitlines()[-1]
+
+
+def _push_for_review(root: Path, cfg: dict, branch: str, head: str, trigger: str) -> dict | None:
+    """Squash what's new on branch and push it when trigger ("done" | "yes" | "paused") allows it. Returns the log
+    entry, or None when there is nothing to push yet. Raises _PushBlocked or another error; nothing is pushed then."""
+    m = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", _git(root, "ls-remote", "--symref", "origin", "HEAD"), re.M)
+    if not m:
+        raise RuntimeError("origin has no default branch")
+    default = m.group(1)
+    if branch == default or branch in _PROTECTED_BRANCHES:
+        return None
+    _git(root, "fetch", "-q", "--no-tags", "--recurse-submodules=no", "origin",
+         f"+refs/heads/{default}:refs/remotes/origin/{default}", timeout=PUSH_TIMEOUT)
+    main = _git(root, "rev-parse", f"refs/remotes/origin/{default}").strip()
+    base = _git(root, "merge-base", main, head).strip()
+
+    pushed_ref, pushing_ref = f"{PUSHED_NS}/{branch}", f"{PUSHING_NS}/{branch}"
+    cut_off = _git(root, "rev-parse", "-q", "--verify", pushing_ref, check=False).strip()
+    if cut_off and _remote_tip(root, _trailer(root, cut_off, "Goal-Review-Branch")) == cut_off:
+        _git(root, "update-ref", pushed_ref, cut_off)   # that push did land
+    last = _git(root, "rev-parse", "-q", "--verify", pushed_ref, check=False).strip()
+
+    source, review, merged = base, "", False
+    if last:
+        review, src = _trailer(root, last, "Goal-Review-Branch"), _trailer(root, last, "Goal-Source")
+        if _git(root, "merge-base", src, head, check=False).strip() == src:
+            source = src   # else the goal branch was rewritten: count from the default branch
+        pr = _review_pr(root, review)
+        merged = bool(pr) and pr["state"] == "MERGED"
+        if pr and pr["state"] == "CLOSED":
+            raise _PushBlocked(f"you closed {pr['url']} without merging it. Reopen it to resume pushes, or set "
+                               "\"push\": false")
+        if not merged and _remote_tip(root, review) != last:
+            raise _PushBlocked(f"origin/{review} was changed or deleted by someone else; not pushing over it")
+        if pr is None:   # an earlier push landed but its PR didn't
+            _open_pr(root, review, default, last, [])
+
+    span = f"{source}..{head}"
+    log = [l.split("\x1f") for l in _git(root, "log", "--reverse", "--no-merges", "--format=%H%x1f%s", span).splitlines()]
+    checked = set(_git(root, "rev-list", "-F", f"--grep={_YES_TRAILER}", span).split())
+    least = int(cfg.get("push_min_commits") or PUSH_MIN_COMMITS)
+    if not log or (trigger == "yes" and len(log) < least) or (trigger == "paused" and not checked):
+        return None
+
+    exclude = [str(g) for k in ("push_exclude", "commit_exclude") for g in (cfg.get(k) or [])]
+    tree, left_out = _push_tree(root, base, head, exclude)
+    if last and not merged:
+        parents = [last]
+        if _git(root, "merge-base", base, last).strip() != base:
+            parents.append(base)   # the default branch was merged into the goal branch since
+    elif merged:
+        # The last squash is in the default branch now: start a new review branch with only what changed since.
+        parents = [main]
+        out = _git(root, "merge-tree", "--write-tree", f"--merge-base={last}^{{tree}}", f"{main}^{{tree}}", tree)
+        tree = out.split()[0]   # a conflict exits non-zero and raises
+    else:
+        parents = [base]
+    if tree == _git(root, "rev-parse", f"{parents[0]}^{{tree}}").strip():
+        return None
+    if not review or merged:
+        stem = REVIEW_PREFIX + branch.removeprefix("goal/").replace("/", "-")
+        review, n = stem, 1
+        while _remote_tip(root, review):
+            n += 1
+            review = f"{stem}-{n}"
+
+    subjects = [(h in checked, _plain(re.sub(r"(?i)^wip:\s*", "", s))) for h, s in log]
+    title = next((s for ok, s in reversed(subjects) if ok), subjects[-1][1])
+    why = {"done": "goal finished", "yes": "checked step", "paused": "goal paused for the user"}[trigger]
+    message = (f"{title}\n\n" + "\n".join(f"- {s}{' (checked)' if ok else ''}" for ok, s in subjects)
+               + f"\n\nGoal-Source: {head}\nGoal-Review-Branch: {review}\n"
+                 f"Committed-By: hermes goal-supervisor (push: {why})\n")
+    _push_scan(root, f"{parents[0]}^{{tree}}", tree, message, cfg.get("push_scan_allow") or [])
+    new = _git(root, "commit-tree", tree, *(a for p in parents for a in ("-p", p)), "-F", "-", input=message).strip()
+
+    if not review.startswith(REVIEW_PREFIX) or review == default:
+        raise RuntimeError(f"refusing to push to {review}")
+    _git(root, "update-ref", pushing_ref, new)
+    _git(root, "push", "-q", "--no-follow-tags", "--recurse-submodules=no", "origin", f"{new}:refs/heads/{review}",
+         timeout=PUSH_TIMEOUT)
+    _git(root, "update-ref", pushed_ref, new)
+    _git(root, "update-ref", "-d", pushing_ref)
+    pr = _review_pr(root, review)
+    url = pr["url"] if pr and pr["state"] == "OPEN" else _open_pr(root, review, default, new, left_out)
+    return {"git": "push", "commit": new[:8], "branch": review, "pr": url, "why": why, "commits": len(log),
+            "checked": len(checked), "left_out": left_out[:20]}
+
+
+def _push_async(trigger: str) -> threading.Thread | None:
+    """Run _push_for_review in the background: a network call must not hold up the turn or outlive the hook timeout.
+    The config, branch and commit are read now, so later commits wait for the next trigger."""
+    try:
+        cfg = _project_config()
+        if cfg.get("push") is not True or not GIT_ENABLED or cfg.get("git") is False or DISABLED_FLAG.exists():
+            return None
+        root = _git_root(_project_dir())
+        branch = root and _git(root, "symbolic-ref", "-q", "--short", "HEAD", check=False).strip()
+        if not branch:
+            return None
+        head = _git(root, "rev-parse", "HEAD").strip()
+    except Exception:
+        logger.warning("goal-supervisor: push check failed", exc_info=True)
+        return None
+
+    def run():
+        with _push_lock:
+            try:
+                done = _push_for_review(root, cfg, branch, head, trigger)
+                if done:
+                    _log(done)
+                    _say(f"🚀 Supervisor pushed {done['commits']} commit(s), squashed, to {done['branch']} "
+                         f"({done['why']}): {done['pr']}")
+            except _PushBlocked as exc:
+                _log({"git": "push_blocked", "trigger": trigger, "branch": branch, "error": _clip(str(exc), 900)})
+                _say(f"⚠  Supervisor: nothing pushed: {_clip(str(exc), 400)}")
+                _notify("Hermes supervisor: push blocked", str(exc))
+            except Exception as exc:
+                logger.warning("goal-supervisor: push failed", exc_info=True)
+                _log({"git": "push_failed", "trigger": trigger, "branch": branch, "error": _clip(str(exc), 600)})
+                _say(f"⚠  Supervisor: push for review failed ({_clip(str(exc), 200)}); the commits are kept on {branch}.")
+    t = threading.Thread(target=run, name="goal-supervisor-push", daemon=True)
+    t.start()
+    return t
+
+
+def _watch_goal_done(mgr) -> None:
+    """The stock judge marks the goal done after post_llm_call has returned, and no hook reports it: wrap this
+    manager's evaluate_after_turn once."""
+    if "evaluate_after_turn" in vars(mgr):
+        return
+    judge = mgr.evaluate_after_turn
+
+    def evaluate_after_turn(*a, **kw):
+        decision = judge(*a, **kw)
+        if isinstance(decision, dict) and decision.get("status") == "done" and decision.get("verdict") != "inactive":
+            _push_async("done")
+        return decision
+    mgr.evaluate_after_turn = evaluate_after_turn
 
 
 # ---------------------------------------------------------------- hook
@@ -1419,6 +1727,7 @@ def _make_hook(ctx):
         if not (assistant_response or "").strip():
             return
 
+        _watch_goal_done(mgr)
         t0 = time.monotonic()
         state = mgr.state
         goal_key = _goal_key(session_id, state.goal)
@@ -1633,7 +1942,8 @@ def _make_command():
                 f"Thinking sessions: clean turns skipped in a row: {_state['skipped_in_row']} "
                 f"(routine review after {THINKING_REVIEW_EVERY})\n"
                 f"Git: {'on' if GIT_ENABLED else 'off (GOAL_SUPERVISOR_GIT=0)'}: snapshot every turn, commit on "
-                f"the review's say or at {GIT_FORCE_TURNS} turns / {GIT_FORCE_LINES} lines\n"
+                f"the review's say or at {GIT_FORCE_TURNS} turns / {GIT_FORCE_LINES} lines; push for review "
+                f"{'on' if _project_config().get('push') is True else 'off'} in this project\n"
                 f"Turn focus: {_clip(_state['focus']['task'], 300) + ' (turns: ' + str(_state['focus'].get('turns', 0)) + ')' if _state.get('focus') else '(none)'}\n"
                 f"{recent}\nLog: {LOG_FILE}\nEscalations: {ESCALATIONS_FILE}\nUsage: /supervisor [on|off|status]")
     return handle

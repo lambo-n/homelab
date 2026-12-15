@@ -42,7 +42,7 @@ The plugin snapshots the project's files after every turn, so nothing is lost wh
 - "yes": the changes since the last commit complete a focus or a coherent step, AND this turn's tool results show it works (the build, test or verify command passed). They would make sense as one commit on their own.
 - "wip": worth saving now although not verified or not passing: a step finished but its check failed or wasn't run, or the next step is risky and this state is a useful fallback.
 - "no": too little has changed, or the files are mid-change. Prefer "no" over "wip" for small or half-done edits; the plugin commits anyway at its turn/line limit.
-"commit_message": empty with "no". Otherwise a subject line of at most 72 characters in the imperative ("Add …", "Fix …") naming what changed, taken from the change list and the turn, not from the plan; optionally a blank line and one to three lines on why. Describe only changes the Git section lists. Never put secrets, keys or tokens in it. Committing is local and needs no approval; pushing, merging or any other outward-facing git step stays reserved for the user (escalate rule 7).
+"commit_message": empty with "no". Otherwise a subject line of at most 72 characters in the imperative ("Add …", "Fix …") naming what changed, taken from the change list and the turn, not from the plan; optionally a blank line and one to three lines on why. Describe only changes the Git section lists. Never put secrets, keys or tokens in it. Committing is local and needs no approval. If the Git section says pushing is on, the user has approved one thing: the plugin itself squashes the branch to a review branch with a draft PR when the goal finishes, when it pauses for the user, or after enough commits, and only once you have said "yes". So "yes" also means "ready for the user to review": give it only when the check in this turn's tool results passed, and otherwise "wip". You never order a push: any push by the work agent, and every merge, stays reserved for the user (escalate rule 7).
 
 ## Project rules
 If the turn record has a "Project rules for the supervisor" section (the project's goal-supervisor.md), follow it: it holds decisions the user has already made, which you must not re-ask, and more things to escalate.
@@ -55,7 +55,7 @@ You MUST escalate, never steer, when the next step needs any of these. Only the 
 4. Editing AGENTS.md or goal.md, or a file AGENTS.md or the project rules say the user owns.
 5. Account matters: sign-in, credentials, cookies, tokens, API keys.
 6. The goal's own "stop when" condition is genuinely met, the agent is truly out of in-plan leads (pivoting between leads is NOT this), or the milestone scope itself must change.
-7. Anything destructive, outward-facing (pushing, publishing, contacting services), or affecting other people.
+7. Anything destructive, outward-facing (pushing, publishing, contacting services), or affecting other people. The plugin's own push for review, when the Git section says it is on, is already approved.
 8. The agent asked the user a preference/design question the docs do not answer.
 Escalate when the agent is stuck on ONE problem across several turns with no new tool calls or findings — not when it is pivoting between distinct leads (that is progress, keep steering). The plugin enforces a hard loop limit separately; you do not need to count turns.
 

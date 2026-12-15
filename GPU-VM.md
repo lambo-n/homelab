@@ -891,7 +891,10 @@ History and the restore-test numbers:
   the plugin snapshots the project's changed files after every `/goal`
   turn, before the review, as a commit object off `HEAD` under
   `refs/goal-checkpoints/<session>/`. It builds it in a private index, so
-  neither the branch nor anyone's staging moves. The review's `commit`
+  neither the branch nor anyone's staging moves. It also snapshots at the
+  start of each turn (refs ending in `-start`, not counted toward the
+  five below), because Hermes skips the end-of-turn hook when a turn is
+  interrupted. The review's `commit`
   field (`yes`, `wip`, `no`) decides when the snapshots since the last
   commit become one commit on the branch, with the review's
   `commit_message`. Five snapshots or 300 changed lines since the last
@@ -908,7 +911,8 @@ History and the restore-test numbers:
     hook keeps the snapshots and logs `commit_failed`;
   - never commits on `main`, `master`, the remote's default branch or a
     detached `HEAD`: it creates `goal/<date-time>` first and stays there;
-  - never pushes, merges or rewrites history, which stay the user's;
+  - never merges, force-pushes or rewrites history, which stay the user's,
+    and pushes only where a project opts in (below);
   - deletes snapshots older than 14 days at each commit.
 
   Roll a file back to a turn with `git restore --source=<ref> -- <path>`
@@ -916,6 +920,28 @@ History and the restore-test numbers:
   changed something). `GOAL_SUPERVISOR_GIT=0` turns it off everywhere,
   `"git": false` in a project's `goal-supervisor.json` for that project,
   and `commit_force_turns` / `commit_force_lines` there change the caps.
+
+  **Squash and push for review (opt-in).** With `"push": true` in a
+  project's `goal-supervisor.json`, the plugin squashes the commits not yet
+  pushed into one commit on `goal-review/<branch>` and opens a draft PR
+  (`gh`). It does so when the goal finishes, when a `yes` commit makes
+  three unpushed commits (`push_min_commits`), or when the goal pauses for
+  the user with a `yes` commit unpushed; `wip` commits and the caps never
+  push by themselves, though they are part of the next squash. It uses
+  `git commit-tree`, so the goal branch and the working tree stay as they
+  are. It:
+  - never pushes to the default branch and never forces; the user merges.
+    After a merge, the next push starts a new review branch;
+  - stops, and says so, when the PR was closed unmerged or someone else
+    changed the review branch;
+  - keeps `push_exclude` globs at the default branch's version (logs, session
+    files); local commits and snapshots still have them;
+  - blocks the push on a file from the deny list above, on a secret-scan hit
+    in the added lines, paths or message, and on any error. The scan is a
+    list of patterns in the plugin, so it misses secrets of unknown shape;
+    `push_scan_allow` regexes clear a false positive;
+  - logs `push`, `push_blocked` or `push_failed` to `log.jsonl`. Every turn
+    still runs; only the push is skipped.
 
   | Check | Healthy |
   |---|---|
