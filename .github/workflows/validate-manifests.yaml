@@ -80,7 +80,7 @@ jobs:
       # -- the version skew this repo pins tools to avoid. kubectl embeds
       # kustomize, so nothing else needs installing.
       - name: Install pinned kubectl
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           install_args: kubectl
         env:
@@ -156,7 +156,7 @@ jobs:
 
       # helm from mise.toml -- the same pin the operator uses by hand.
       - name: Install pinned helm
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           install_args: helm
         env:
