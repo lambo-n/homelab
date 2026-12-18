@@ -1,0 +1,36 @@
+# Install: GPU-VM.md -> humanizer. The humanizer model (jialinyyzz/humanizer
+# 12B, a Gemma 4 fine-tune) on :8083, beside the router's qwen4-35b-humanizer
+# preset, fast and whisper. Outside the router because --models-max 1 can't
+# hold two presets at once.
+#
+# Not enabled: llm-autoswitch starts it while the router has
+# qwen4-35b-humanizer loading or loaded and stops it otherwise, since the
+# card has no room for it beside any other preset. PartOf= stops it with the
+# router (music-instrument mode, a router restart); sd-server Conflicts= it.
+[Unit]
+Description=llama.cpp humanizer (12B Q8_0) on :8083 (homelab GPU-VM.md)
+PartOf=llama-router.service
+After=llama-router.service llama-fast.service
+RequiresMountsFor=/models
+
+[Service]
+User=llama
+Group=llama
+SupplementaryGroups=render video
+# The router preset's settings, moved here: -c 8192 is the model card's budget
+# for instruction, draft and rewrite together (the GGUF says 262,144, but it
+# was fine-tuned for 8,192); one slot; f16 KV, as measured (13,145 MiB).
+# Sampling is the card's (temp 1.0, top-p 0.95, top-k and min-p off): llama.cpp's
+# own top-k 40 and min-p 0.05 are not. --cache-ram 0: every request is a new
+# draft, so a host-RAM prompt cache would only hold memory.
+# llama.cpp-live: the router's build, see llama-router.service.
+ExecStart=/usr/local/bin/llama-oneapi \
+  /models/src/llama.cpp-live/build-sycl/bin/llama-server \
+  --host 0.0.0.0 --port 8083 \
+  --api-key-file /etc/llama/api-keys \
+  -m /models/gguf/humanizer-12b-Q8_0.gguf --alias humanizer \
+  -c 8192 -np 1 -ngl all -fa on --fit off --metrics \
+  -ctk f16 -ctv f16 --cache-ram 0 \
+  --temp 1.0 --top-p 0.95 --top-k 0 --min-p 0 --repeat-penalty 1.0
+Restart=on-failure
+RestartSec=10

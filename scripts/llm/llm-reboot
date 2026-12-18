@@ -14,7 +14,8 @@
 #   - inside the window
 #   - llm_mode is "normal": agent-3.8, heretic-3.8, image and music-instrument modes
 #     are someone's deliberate choice, and a reboot would silently undo them
-#   - only llama-fast, llama-router and whisper-server hold the GPU: a job
+#   - only llama-fast, llama-router, llama-humanizer and whisper-server
+#     hold the GPU: a job
 #     started from a login (a benchmark, music-instrument-gen, a test build)
 #     or sd-server blocks it
 #   - no request is in flight, and llama's token counters have not moved for
@@ -29,7 +30,7 @@ QUIET_MIN=30
 TZ_WINDOW=America/Los_Angeles
 START_H=3
 END_H=6
-ALLOWED_UNITS=" llama-fast.service llama-router.service whisper-server.service "
+ALLOWED_UNITS=" llama-fast.service llama-router.service llama-humanizer.service whisper-server.service "
 
 dry=0
 [ "${1:-}" = --dry-run ] && dry=1

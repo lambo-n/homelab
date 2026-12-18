@@ -34,11 +34,12 @@ UNIT_DIRS = ("scripts/llm", "scripts/voice")
 
 # Hermes refuses a model with a smaller window (MINIMUM_CONTEXT_LENGTH).
 HERMES_MIN_CTX = 64000
-# Served by llama-fast.service, not the router, so not in models.ini.
-NOT_ROUTER = {"fast"}
+# Served by their own units (llama-fast, llama-humanizer), not the router,
+# so not in models.ini.
+NOT_ROUTER = {"fast", "humanizer"}
 # (preset, file) pairs that are left out on purpose, with the reason.
 EXEMPT: dict[tuple[str, str], str] = {
-    ("humanizer", AIDER): "rewrites prose, can't edit code",
+    ("qwen4-35b-humanizer", AIDER): "only drives humanize; qwen4-35b is faster for code",
 }
 
 

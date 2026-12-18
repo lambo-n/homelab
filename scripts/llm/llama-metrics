@@ -46,6 +46,14 @@ emit() { # <model> <url>
 
 {
   emit fast "http://127.0.0.1:8081/metrics"
+  # llama-humanizer runs only beside qwen4-35b-humanizer (llm-autoswitch);
+  # emitted as model_loaded 0 otherwise, so the dashboard keeps its row and
+  # llm-reboot sees its requests and token counters while it runs.
+  if systemctl -q is-active llama-humanizer; then
+    emit humanizer "http://127.0.0.1:8083/metrics"
+  else
+    echo 'llamacpp:model_loaded{model="humanizer"} 0'
+  fi
   if models=$(curl -fsS -m 5 -H @<(hdr) "http://127.0.0.1:8080/models" 2>/dev/null); then
     while read -r id status; do
       if [ "$status" = loaded ]; then

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite a draft with the `humanizer` preset on VM 105 (GPU-VM.md).
+"""Rewrite a draft with the humanizer model on VM 105 (GPU-VM.md -> humanizer).
 
     humanize draft.txt            # or: cat draft.txt | humanize
     humanize -n 5 draft.txt       # five versions instead of three
@@ -8,8 +8,11 @@ Writes the versions to ~/humanized/, the one that kept the most facts first,
 and lists what each one lost, changed or added so you know where to proofread.
 The text is never passed through another model: that makes it read as AI again.
 
-Loading the preset evicts the router's current one, which loads again on its
-next request. Installed to ~/.local/bin by scripts/llm/hermes/install.sh.
+The humanizer (llama-humanizer, :8083) runs only beside the router's
+qwen4-35b-humanizer preset, so if it isn't up this asks the router for that
+preset, which evicts the one loaded (it loads again on its next request).
+Under Hermes' humanizer profile that preset is already the session's model.
+Installed to ~/.local/bin by scripts/llm/hermes/install.sh.
 """
 import argparse
 import json
@@ -22,19 +25,52 @@ import urllib.error
 import urllib.request
 
 URL = os.environ.get("LLAMA_URL", "http://192.168.50.107:8080")
+HUMANIZER_URL = os.environ.get("HUMANIZER_URL", "http://192.168.50.107:8083")
+DRIVER = "qwen4-35b-humanizer"
 KEY = pathlib.Path.home() / ".config/llama/api-key"
 OUT = pathlib.Path.home() / "humanized"
 # The model's window is 8,192 tokens for instruction, draft and rewrite.
 MAX_WORDS = 900
 
 
+def post(url, body):
+    return urllib.request.Request(
+        url, json.dumps(body).encode(),
+        {"Content-Type": "application/json",
+         "Authorization": f"Bearer {KEY.read_text().strip()}"})
+
+
+def up():
+    try:
+        with urllib.request.urlopen(f"{HUMANIZER_URL}/health", timeout=5):
+            return True
+    except (urllib.error.URLError, ConnectionError, TimeoutError):
+        return False
+
+
+def ensure_humanizer():
+    """Load the router's qwen4-35b-humanizer, which brings the humanizer up."""
+    if up():
+        return
+    print(f"loading {DRIVER} and the humanizer (1-3 minutes)...",
+          file=sys.stderr, flush=True)
+    try:
+        urllib.request.urlopen(post(f"{URL}/models/load", {"model": DRIVER}), timeout=30).close()
+    except urllib.error.HTTPError as e:
+        if e.code != 400:  # 400: already loading or loaded
+            raise
+    for _ in range(300):
+        if up():
+            return
+        time.sleep(1)
+    sys.exit(f"humanize: the humanizer isn't answering on {HUMANIZER_URL} after 5 min;"
+             " see journalctl -u llama-humanizer -u llm-autoswitch on llm")
+
+
 def rewrite(text):
     body = {"model": "humanizer", "max_tokens": 4000,
             "messages": [{"role": "user", "content": text}]}
-    req = urllib.request.Request(
-        f"{URL}/v1/chat/completions", json.dumps(body).encode(),
-        {"Content-Type": "application/json",
-         "Authorization": f"Bearer {KEY.read_text().strip()}"})
+    req = post(f"{HUMANIZER_URL}/v1/chat/completions", body)
     for _ in range(3):
         with urllib.request.urlopen(req, timeout=500) as r:
             out = json.load(r)["choices"][0]["message"]["content"].strip()
@@ -94,16 +130,18 @@ def main():
 
     versions = []
     try:
+        ensure_humanizer()
         for i in range(a.n):
             print(f"writing version {i + 1} of {a.n}...", file=sys.stderr, flush=True)
             out = "\n\n".join(rewrite(p) for p in parts)
             versions.append((check(draft, out), out))
     except urllib.error.HTTPError as e:
-        sys.exit(f"humanize: the router answered {e.code}: {e.read()[:300].decode(errors='replace')}")
+        sys.exit(f"humanize: VM 105 answered {e.code}: {e.read()[:300].decode(errors='replace')}")
     except urllib.error.URLError as e:
-        sys.exit(f"humanize: can't reach {URL} ({e.reason}); is the card in image or music mode?")
+        sys.exit(f"humanize: can't reach VM 105 ({e.reason}); is the card in image or music mode?")
     except ConnectionError:
-        sys.exit("humanize: the router dropped the connection, so it probably restarted; run this again in a minute")
+        sys.exit("humanize: the humanizer dropped the connection: another preset probably evicted"
+                 f" {DRIVER}; run this again")
 
     versions.sort(key=lambda v: (len(v[0][0]) + len(v[0][1]), len(v[0][2])))
     OUT.mkdir(mode=0o700, exist_ok=True)

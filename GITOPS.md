@@ -923,7 +923,7 @@ state.
 | `192.168.50.101` `tcp:8006`, `tcp:445` | Proxmox UI/API, and the `[data]` Samba share ([`SAS-STORAGE.md`](SAS-STORAGE.md)) |
 | `192.168.50.33` `tcp:443` | iDRAC9 web UI and HTML5 virtual console |
 | `192.168.50.104` `tcp:80`, `tcp:8123`, `tcp:8080` | Traefik (Grafana), Home Assistant, and SearXNG for Hermes Agent's web search on a tailnet device ([*searxng*](#searxng)) |
-| `192.168.50.107` `tcp:8080`, `tcp:8082` | the LLM router, for Hermes off the LAN, and image generation (only answers in image mode); API key still required ([`GPU-VM.md`](GPU-VM.md)) |
+| `192.168.50.107` `tcp:8080`, `tcp:8082`, `tcp:8083` | the LLM router, for Hermes off the LAN, image generation (only answers in image mode) and the humanizer (only answers beside `qwen4-35b-humanizer`); API key still required ([`GPU-VM.md`](GPU-VM.md)) |
 | `autogroup:internet` | the exit node |
 
 Everything else through the route is denied: NFS, the k3s API, the LLM
@@ -972,6 +972,7 @@ fish-safe one-liners:
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8080/v1/models` | `401` |
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8081/v1/models` | `000` |
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8082/v1/models` | `401` in image mode; `000` otherwise, as `:8082` is closed outside it |
+| `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8083/v1/models` | `401` while `qwen4-35b-humanizer` is loaded; `000` otherwise, as nothing listens on `:8083` then |
 | `curl -sk -m5 -o /dev/null -w '%{http_code}' https://192.168.50.104:6443/version` | `000` |
 
 Read `000` as routing or policy and any HTTP status as reachable. A `401` or
