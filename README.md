@@ -363,7 +363,7 @@ Worker authenticates with a scoped service account that deliberately lacks
 `s3:ListBucket`.
 → `kubernetes/apps/sunfire/minio/`
 
-**CloudNativePG** `v1.30.2` operator, running PostgreSQL **16.15** as a
+**CloudNativePG** `v1.31.0` operator, running PostgreSQL **16.15** as a
 single-instance `Cluster`. One instance, not three — three replicas on one
 hypervisor is theatre.
 → `kubernetes/apps/cnpg-system/`, `kubernetes/apps/sunfire/postgres-cnpg/`
@@ -386,15 +386,15 @@ Postgres driver. Reads `postgres-cnpg-rw`. Authenticates callers with a JWT whos
 signing key is the one secret shared with Cloudflare.
 → `kubernetes/apps/sunfire/postgrest/`
 
-**cert-manager** `v1.21.3` — present **only** because the barman plugin hard-requires
+**cert-manager** `v1.21.4` — present **only** because the barman plugin hard-requires
 it for its internal mTLS. It issues nothing else; there is no `ClusterIssuer`.
 → `kubernetes/apps/cert-manager/`
 
 ### Networking
 
-**cloudflared** `2026.12.0` — an outbound-only tunnel to the Cloudflare edge. Since
-2026-09-04 it is **locally managed**: the ingress map is a ConfigMap in this repo,
-not a dashboard setting.
+**cloudflared** `2026.12.1` — an outbound-only tunnel to the Cloudflare edge. It is
+**locally managed**: the ingress map is a ConfigMap in this repo, not a dashboard
+setting.
 → `kubernetes/apps/sunfire/cloudflared/`
 
 **Traefik** `3.6.13` and **klipper-lb** — k3s' bundled ingress controller and
@@ -411,9 +411,9 @@ layer split exists to avoid.
 
 ### Observability
 
-**kube-prometheus-stack** chart `96.2.1` — Prometheus `v3.17.0`, Alertmanager
+**kube-prometheus-stack** chart `96.5.0` — Prometheus `v3.17.0`, Alertmanager
 `v0.35.1`, Grafana `13.4.0`, node-exporter and kube-state-metrics. About 30
-scrape targets and 245 rules, two thirds of them alerting. Alerts fire and are visible; nothing is pushed anywhere,
+scrape targets and 250 rules, two thirds of them alerting. Alerts fire and are visible; nothing is pushed anywhere,
 deliberately.
 → `kubernetes/apps/observability/kube-prometheus-stack/`
 
