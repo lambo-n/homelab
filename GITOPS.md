@@ -174,7 +174,7 @@ contrast, *is* healthy: kstatus reports it Current.
 
 ## SOPS + age
 
-**Config at a glance** — `sops` **3.13.3**, `age` **1.3.2**, both pinned in `mise.toml`.
+**Config at a glance** — `sops` **3.13.3**, `age` **1.4.0**, both pinned in `mise.toml`.
 Keypair at `~/homelab/age.key` (`chmod 600`, gitignored). Public recipient in
 `.sops.yaml`. Ten keys encrypted across the `*.sops.yaml` files; every payload is
 `ENC[…]` and all metadata stays readable.
@@ -495,9 +495,9 @@ It still skips if a snapshot is under 30 days old. To force past that, lower
 ## cert-manager
 
 > **cert-manager is now a dependency, and that voids one earlier rejection.**
-> CNPG deleted the in-tree `spec.backup.barmanObjectStore` in 1.28; this cluster
-> would run 1.30, so `plugin-barman-cloud` is the only way to back the database
-> up at all, and the plugin requires cert-manager for the operator↔plugin mTLS.
+> CNPG 1.28 and later have no in-tree `spec.backup.barmanObjectStore`, so
+> `plugin-barman-cloud` is the only way to back the database up at all, and the
+> plugin requires cert-manager for the operator↔plugin mTLS.
 > "External Secrets Operator drags in cert-manager" therefore stops being an
 > argument against ESO — that rejection now rests solely on 1Password needing a
 > subscription. Nothing else in the cluster issues certificates; ingress TLS is
@@ -753,7 +753,7 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 
 | | |
 |---|---|
-| Chart | **96.2.1** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
+| Chart | **96.5.0** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
 | Prometheus | 60s scrape, `retention: 15d`, `retentionSize: 5GiB`, ~72,000 active series, pinned to **k3s-worker1** |
 | Storage | `local-path` — TSDB 8Gi nominal, Grafana 2Gi, Alertmanager 1Gi, all on worker1 |
 | Grafana | LAN-only Traefik Ingress, no host rule (reached by node IP alone); admin password in `grafana-admin.sops.yaml`; Reloader-annotated |
