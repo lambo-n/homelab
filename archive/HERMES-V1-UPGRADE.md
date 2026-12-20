@@ -70,7 +70,40 @@ removed with `hermes plugins remove`; the marker keeps them out on later runs.
 | `hermes -p <profile> -z "Reply with just OK"` on the real presets | `OK` from all seven: humanizer, chat, qwen4-35b-agent (default, roblox, supervisor), qwen3.8-27b-agent (no reasoning), uncensored-4-agent (reasoning) |
 | `hermes mcp test` | rea 274 tools, mk 16, ghidra-mcp 8, roblox-studio 47 (16 selected); Studio and Ghidra were not open, so no tool was called |
 
-The dev VM stays on v2026.9.24 for now.
+## 2026-12-20 — cutover on the dev VM
+
+Same steps as the PC, with nothing running and no gateway service to stop.
+`~/.hermes` (1.3 GB) and the three launchers were copied to
+`~/hermes-pre-v1-2026-12-20/` first. The dev VM has no REA, MK, Ghidra bridge
+or Roblox Studio wrapper, so it got six profiles (no `roblox`) and no MCP
+servers. The default-plugin pass installed the same four plugins in all six
+profiles; `hermes -p <profile> plugins remove` took them out again.
+
+| Check | Result |
+|---|---|
+| `install.sh`, then `install.sh --config-only` | 7 patches applied, then all 7 "already applied"; config v60, auxiliary routing to `custom@192.168.50.107` |
+| `hermes doctor` | no ✗; only optional keys and dependencies missing |
+| `hermes sessions adopt` per profile | default 22; the rest had none |
+| Plugin test, mock model | passed (Hermes' environment has no pytest: it ran with pytest from a `uv pip install --target` directory on `PYTHONPATH`) |
+| `hermes -z` per profile | not run: `uncensored-4-agent` was mid-generation for another client, and a request from here would have overwritten its cached prompt on the single slot |
+
+**No phone app here.** The PC's route is Tailscale SSH straight into it; the
+dev VM runs no `tailscaled` and is reached by ProxyJump through
+`tailscale-gateway`, where Tailscale SSH is off. Hermes' documentation for the
+app and for SSH clients names no jump host or ProxyJump option, so the dev VM
+was left without one. The Webapp and a gateway login service were set up as
+on the PC, then removed (`hermes gateway uninstall --decline`, linger off,
+`webapp` deleted from `config.yaml`): they serve only remote clients, and the
+CLI starts the gateway itself.
+
+Two things seen on the way:
+
+- `hermes webapp` starts a gateway outside systemd, so a login service
+  installed after it exits "already serves profile 'default'" and restarts in
+  a loop until that gateway is stopped. Install the service first.
+- `install.sh` drops `gateway.multiplex_profiles: true`, which `gateway
+  install` writes; harmless, since the gateway writes it back each time it
+  starts (`hermes_cli/gateway_multiplex_mode.py`, `persist_resolved_default`).
 
 ## 2026-12-20 — the phone app
 
