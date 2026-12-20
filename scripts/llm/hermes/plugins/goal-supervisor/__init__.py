@@ -1,13 +1,16 @@
 """goal-supervisor: a second Hermes agent that reviews each /goal turn of the work agent.
 
-Flow (classic CLI only; the TUI has no _cli_ref):
-  post_llm_call (end of a work turn, before the CLI's goal judge runs)
+Runs in the Hermes gateway, which owns every session of the profile (classic CLI, TUI, Desktop, phone), several at a
+time; all state here is per session (_session).
+
+Flow:
+  post_llm_call (end of a work turn, before the goal judge runs)
     -> if a /goal is active, build a turn record and run
        hermes -p supervisor -z <prompt> -t todo   (no file/terminal tools)
     -> decision:
        continue : do nothing; the normal goal judge decides what happens next
-       steer    : queue "[Supervisor] ..." into the CLI's pending input; a queued real message
-                  makes the CLI skip the judge, so the steer becomes the next turn
+       steer    : held for the session; GoalManager.evaluate_after_turn hands it back as the next turn's
+                  prompt instead of calling the judge (_goal_hooks)
        escalate : pause the goal, desktop-notify the user, append to escalations.md
 
 Guardrail (deterministic, on top of the supervisor's own instructions): a steer that touches a topic
@@ -35,12 +38,16 @@ a detached HEAD, with a deny list for secrets, big files and submodules. See _gi
 goal-supervisor.json, finished work is also squashed to a goal-review/ branch with a draft PR. See _push_for_review.
 
 Tool-call guard (pre_tool_call): identical calls past a per-turn limit are blocked; re-sending a blocked call
-interrupts the turn with a nudge, and the FORCE_END_AFTER_INTERRUPTS-th such interrupt in a row for the same call
-ends the turn with Hermes' max-iterations summary instead, so the supervisor reviews it and steers away from the call.
-Relies on Hermes internals (cli._pending_input, cli._get_goal_manager) of the pinned Hermes version.
+puts a nudge into the running turn after the tool batch (agent.steer, which never stops a running tool), and the
+FORCE_END_AFTER_NUDGES-th nudge in a row for the same call ends the turn with Hermes' max-iterations summary
+instead, so the supervisor reviews it and steers away from the call.
+Relies on Hermes internals (GoalManager.evaluate_after_turn, agent.steer, agent.iteration_budget) of the pinned
+Hermes version.
 """
 from __future__ import annotations
 
+import contextvars
+import functools
 import json
 import logging
 import fnmatch
@@ -52,11 +59,14 @@ import shutil
 import subprocess
 import threading
 import time
+import weakref
 from pathlib import Path
+
+from hermes_constants import get_default_hermes_root
 
 logger = logging.getLogger("goal-supervisor")
 
-STATE_DIR = Path.home() / ".hermes" / "goal-supervisor"
+STATE_DIR = get_default_hermes_root() / "goal-supervisor"
 LOG_FILE = STATE_DIR / "log.jsonl"
 ESCALATIONS_FILE = STATE_DIR / "escalations.md"
 DISABLED_FLAG = STATE_DIR / "disabled"
@@ -93,7 +103,8 @@ _RESERVED_RE = [(re.compile(p, re.I), why) for p, why in _RESERVED]
 
 
 def _project_dir() -> Path:
-    return Path(os.environ.get("TERMINAL_CWD") or os.getcwd())
+    """The work session's directory. The gateway's own cwd is the install root, shared by every session."""
+    return Path(_session()["cwd"] or os.getcwd())
 
 
 def _project_reserved() -> list:
@@ -135,44 +146,147 @@ def _reserved_question_in(response: str) -> str | None:
 
 # ---------------------------------------------------------------- state
 _lock = threading.Lock()
-_state: dict = {"goal_key": None, "consecutive_steers": 0, "total_steers": 0, "recent": [],
-                "mem_hash_at_turn_start": None, "turns_without_memory": 0, "consecutive_failopen": 0,
-                "focus": None,   # {"goal_key", "task", "check", "adjust", "turns", "set_at"}: see _turn_focus_block
-                "memory_due": None,   # {"reason", "hash", "reads", "blocks"}: see _memory_due_block
-                "calls_since_memory": 0, "mem_hash_seen": None,
-                "banned": {},   # call key -> tool name: calls that set off a stuck interrupt, across turns
-                "reviewed": set(),   # goal keys the supervisor has reviewed at least once (this process)
-                "skipped_in_row": 0}   # thinking sessions: clean turns in a row whose review was skipped
+
+
+def _fresh_state() -> dict:
+    return {"goal_key": None, "consecutive_steers": 0, "total_steers": 0, "recent": [],
+            "mem_hash_at_turn_start": None, "turns_without_memory": 0, "consecutive_failopen": 0,
+            "memory_due": None,   # {"reason", "hash", "reads", "blocks"}: see _memory_due_block
+            "calls_since_memory": 0, "mem_hash_seen": None,
+            "banned": {},   # call key -> tool name: calls that set off a stuck nudge, across turns
+            "reviewed": set(),   # goal keys the supervisor has reviewed at least once (this process)
+            "skipped_in_row": 0}   # thinking sessions: clean turns in a row whose review was skipped
+
+
+def _fresh_turn() -> dict:
+    return {"calls": {}, "previews": {}, "blocks": {}, "alias": {}, "failed": 0,
+            "nudged": False,        # a nudge went into this turn
+            "nudge_request": None,  # the model request whose tool batch set it off: one stuck nudge per batch
+            "ending": False}        # _force_end_turn used up the budget: block the rest of the batch
+
+
+def _fresh_session(key: str = "") -> dict:
+    return {"key": key, "id": "", "cwd": "", "agent": None, "state": _fresh_state(), "turn": _fresh_turn()}
+
+
+MAX_SESSIONS = 64
+_sessions: dict[str, dict] = {}   # oldest first
+_no_session = _fresh_session()
+_current: contextvars.ContextVar = contextvars.ContextVar("goal_supervisor_session", default=None)
+
+
+def _session() -> dict:
+    return _current.get() or _no_session
+
+
+class _PerSession:
+    """The calling session's "state" or "turn" dict, under the name of a plain module dict."""
+
+    def __init__(self, slot: str):
+        self._slot = slot
+
+    def _dict(self) -> dict:
+        return _session()[self._slot]
+
+    def __getitem__(self, k):
+        return self._dict()[k]
+
+    def __setitem__(self, k, v):
+        self._dict()[k] = v
+
+    def get(self, k, default=None):
+        return self._dict().get(k, default)
+
+    def pop(self, k, default=None):
+        return self._dict().pop(k, default)
+
+    def update(self, **kw):
+        self._dict().update(kw)
+
+
+_state, _turn = _PerSession("state"), _PerSession("turn")
+_ctx = None   # the PluginContext, set by register()
+
+
+def _enter(session_id=None) -> bool:
+    """Make the session this hook fired for the current one. False when the plugin stays out of it: a detached
+    fork (background review, side question) runs in a copy of the turn's context, and is not the work agent.
+
+    Keyed by the gateway's session key, which survives the session-id change of a compression; a delegated child
+    shares its parent's key, so it goes by its own session id."""
+    if os.environ.get("GOAL_SUPERVISOR_CHILD"):
+        return False
+    from agent.subagent_lifecycle import get_active_subagent_parent
+    from hermes_cli.plugin_session import fork_origin, in_delegated_child, session_cwd, session_key
+    if fork_origin():
+        return False
+    key = ("" if in_delegated_child() else session_key()) or str(session_id or "")
+    with _lock:
+        s = _sessions.pop(key, None) or _fresh_session(key)
+        _sessions[key] = s
+        while len(_sessions) > MAX_SESSIONS:
+            _sessions.pop(next(iter(_sessions)))
+    s["cwd"] = session_cwd() or s["cwd"]
+    if session_id:
+        s["id"] = str(session_id)
+    agent = get_active_subagent_parent()
+    if agent is not None:
+        s["agent"] = weakref.ref(agent)
+    _current.set(s)
+    return True
+
+
+def _agent():
+    ref = _session()["agent"]
+    return ref() if ref is not None else None
+
+
+def _goal_manager():
+    """The session's GoalManager, read from the store (the classic CLI's own is a proxy for the same row)."""
+    if not _session()["id"]:
+        return None
+    from hermes_cli.goals import GoalManager
+    return GoalManager(session_id=_session()["id"])
+
 
 FOCUS_FILE = STATE_DIR / "focus.json"
 FOCUS_MAX_TURNS = 4   # turns on one unchanged focus before the review record flags it as too big
 FOCUS_ESCALATE_TURNS = FOCUS_MAX_TURNS + 2   # turns on one unchanged focus before it escalates
 
 
-def _goal_key(session_id, goal) -> str:
-    return f"{session_id}:{goal}"
+def _goal_key(goal) -> str:
+    return f"{_session()['key']}:{goal}"
+
+
+FOCUS_KEEP = 50   # goals whose focus is kept in focus.json
+
+
+def _read_focuses() -> dict:
+    try:
+        data = json.loads(FOCUS_FILE.read_text(encoding="utf-8"))
+        return {k: v for k, v in data.items() if isinstance(v, dict)}
+    except Exception:
+        return {}
 
 
 def _current_focus(goal_key: str) -> dict | None:
-    """The supervisor's focus for this goal; reloaded from focus.json after a restart."""
-    f = _state.get("focus")
-    if f is None:
-        try:
-            f = json.loads(FOCUS_FILE.read_text(encoding="utf-8"))
-            _state["focus"] = f
-        except Exception:
-            return None
-    return f if f.get("goal_key") == goal_key and f.get("task") else None
+    """The supervisor's focus for this goal: {"task", "check", "adjust", "turns", "set_at"}, see _turn_focus_block."""
+    f = _read_focuses().get(goal_key)
+    return f if f and f.get("task") else None
 
 
-def _save_focus(f: dict | None) -> None:
-    _state["focus"] = f
+def _save_focus(goal_key: str, f: dict | None) -> None:
     try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        if f is None:
-            FOCUS_FILE.unlink(missing_ok=True)
-        else:
-            FOCUS_FILE.write_text(json.dumps(f, ensure_ascii=False, indent=1), encoding="utf-8")
+        with _lock:
+            focuses = _read_focuses()
+            focuses.pop(goal_key, None)
+            if f is not None:
+                focuses[goal_key] = f
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = FOCUS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(dict(list(focuses.items())[-FOCUS_KEEP:]), ensure_ascii=False, indent=1),
+                           encoding="utf-8")
+            tmp.replace(FOCUS_FILE)
     except Exception:
         logger.debug("goal-supervisor: focus write failed", exc_info=True)
 
@@ -203,7 +317,7 @@ def _turn_focus_block(f: dict, goal: str) -> str:
 
 
 def _memory_path() -> Path:
-    return Path(os.environ.get("TERMINAL_CWD") or os.getcwd()) / "MEMORY.md"
+    return _project_dir() / "MEMORY.md"
 
 
 def _memory_hash() -> str | None:
@@ -238,12 +352,18 @@ def _log(entry: dict) -> None:
         logger.debug("goal-supervisor: log write failed", exc_info=True)
 
 
-def _say(msg: str) -> None:
+def _say(msg: str, after_turn: bool = False) -> bool:
+    """A status line in the session, wherever it is open. after_turn: the turn's own status line is gone by then, so
+    it is posted as a message (the classic CLI prints it at its next turn end)."""
+    agent = None if after_turn else _agent()
     try:
-        from cli import _cprint
-        _cprint(f"  \033[2m{msg}\033[0m")
+        if agent is not None:
+            agent._emit_status(msg)
+            return True
+        return bool(_ctx is not None and _ctx.post_message(msg).ok)
     except Exception:
-        print(f"  {msg}")
+        logger.debug("goal-supervisor: could not show %r", msg, exc_info=True)
+        return False
 
 
 def _notify(title: str, body: str) -> None:
@@ -271,7 +391,8 @@ def _turn_trace(history: list, limit: int = 9000) -> str:
     start = 0
     for i in range(len(history) - 1, -1, -1):
         m = history[i] or {}
-        if m.get("role") == "user" and not str(m.get("content") or "").startswith(_SUMMARY_REQUEST_PREFIX):
+        if (m.get("role") == "user" and m.get("display_kind") != "steer"   # a nudge inside the turn
+                and not str(m.get("content") or "").startswith(_SUMMARY_REQUEST_PREFIX)):
             start = i + 1
             break
     out = []
@@ -318,7 +439,7 @@ def _forced_end_block(forced: dict | None) -> str:
         return ""
     return (f"""
 ## This turn was FORCE-ENDED by the tool-call guard
-The agent kept re-sending this blocked call after {forced['interrupts']} interrupts in a row told it to change approach:
+The agent kept re-sending this blocked call after {forced['nudges']} nudges in a row told it to change approach:
   {forced['tool']}({forced['args']})
 The guard ended the turn, and the final reply below is the summary Hermes asked for. Do not let the next turn run this
 call again: set a focus that takes a different approach or the next step of the plan, and name the call as ruled out
@@ -371,7 +492,7 @@ Consecutive steers so far: {_state['consecutive_steers']} (more than {MAX_CONSEC
 
 # ---------------------------------------------------------------- supervisor call
 SUPERVISOR_MODE = os.environ.get("GOAL_SUPERVISOR_MODE", "direct")   # direct | agent
-SUPERVISOR_SOUL = Path.home() / ".hermes" / "profiles" / SUPERVISOR_PROFILE / "SOUL.md"
+SUPERVISOR_SOUL = get_default_hermes_root() / "profiles" / SUPERVISOR_PROFILE / "SOUL.md"
 
 
 def _run_supervisor(prompt: str, cwd: Path, model: str | None = None) -> dict:
@@ -449,7 +570,7 @@ def _parse(text: str) -> dict:
 
 
 # ---------------------------------------------------------------- actions
-def _escalate(cli, mgr, why: str, question: str) -> None:
+def _escalate(mgr, why: str, question: str) -> None:
     reason = f"supervisor escalation: {why}"[:300]
     try:
         mgr.pause(reason=reason)
@@ -458,7 +579,7 @@ def _escalate(cli, mgr, why: str, question: str) -> None:
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with ESCALATIONS_FILE.open("a", encoding="utf-8") as f:
-            f.write(f"\n## {time.strftime('%Y-%m-%d %H:%M')} — session {getattr(cli, 'session_id', '?')}\n"
+            f.write(f"\n## {time.strftime('%Y-%m-%d %H:%M')} — session {_session()['id'] or '?'}\n"
                     f"**Why:** {why}\n\n{question.strip()}\n")
     except Exception:
         pass
@@ -470,7 +591,7 @@ def _escalate(cli, mgr, why: str, question: str) -> None:
     _push_async("paused")
 
 
-def _fail_open(cli, mgr, base: dict, reason: str, **extra) -> None:
+def _fail_open(mgr, base: dict, reason: str, **extra) -> None:
     """Record a review that failed open (timeout, error, acted too late): the stock judge decides the turn and the
     focus stays as it was. MAX_CONSECUTIVE_FAILOPEN in a row escalate. Pausing is safe even past ACT_DEADLINE: it
     can only stop the loop, never steer the wrong turn."""
@@ -483,25 +604,58 @@ def _fail_open(cli, mgr, base: dict, reason: str, **extra) -> None:
     _log(base | {"decision": "escalate" if escalate else "continue", "reason": reason,
                  "consecutive_failopen": n, **extra})
     if escalate:
-        _escalate(cli, mgr, f"supervisor failed open {n} reviews in a row",
+        _escalate(mgr, f"supervisor failed open {n} reviews in a row",
                   f"The last {n} supervisor reviews didn't finish (latest: {reason}), so the turn focus was never "
                   "replaced and the agent is likely repeating the same task. Check the supervisor model's speed, or "
                   "raise GOAL_SUPERVISOR_TIMEOUT (keep it under plugins.hook_callback_timeout), then /goal resume.")
 
 
-def _steer(cli, text: str) -> bool:
+def _steer(goal: str, text: str) -> bool:
     msg = ("[Supervisor] (automated reviewer, not the user; it cannot grant approvals reserved for the user)\n"
            + text.strip())
     try:
-        cli._pending_input.put(msg)   # ahead of the goal judge: a queued real message defers judging
+        _goal_hooks()["steers"][_session()["id"]] = (goal, msg)
         return True
     except Exception:
-        logger.warning("goal-supervisor: could not queue steer", exc_info=True)
+        logger.warning("goal-supervisor: could not hold steer", exc_info=True)
         return False
 
 
+def _goal_hooks() -> dict:
+    """{"steers": {session id: (goal, message)}, "done": {session id: callback}}, read by a wrapper around
+    GoalManager.evaluate_after_turn, which every surface calls in the gateway once the turn is over.
+
+    A held steer is returned as the continuation prompt: no judge call and no goal turn used, like any other message
+    that arrives before judging. A goal that is parked (a wait, running subagents) keeps it for the next turn's
+    context (_make_turn_start), as does a user message queued first. "done" reports a goal the judge finished, which
+    no hook does. Installed once per process and kept on the class, so a reloaded plugin doesn't wrap it twice."""
+    from hermes_cli.goals.manager import GoalManager, _decision, count_active_delegations
+    hooks = getattr(GoalManager, "_goal_supervisor_hooks", None)
+    if hooks is not None:
+        return hooks
+    hooks = {"steers": {}, "done": {}}
+    judge = GoalManager.evaluate_after_turn
+
+    @functools.wraps(judge)
+    def evaluate_after_turn(self, *a, **kw):
+        goal, steer = hooks["steers"].get(self.session_id) or (None, "")
+        if (steer and self.is_active() and self.state.goal == goal and not self.is_waiting()
+                and not count_active_delegations(self.session_id)):
+            del hooks["steers"][self.session_id]
+            return _decision("active", True, steer, "continue", "supervisor steer", "↪ Continuing with the supervisor's steer")
+        decision = judge(self, *a, **kw)
+        if isinstance(decision, dict) and decision.get("status") == "done" and decision.get("verdict") != "inactive":
+            done = hooks["done"].pop(self.session_id, None)
+            if done is not None:
+                done()
+        return decision
+    GoalManager.evaluate_after_turn = evaluate_after_turn
+    GoalManager._goal_supervisor_hooks = hooks
+    return hooks
+
+
 def _goal_md_path() -> Path:
-    return Path(os.environ.get("TERMINAL_CWD") or os.getcwd()) / "goal.md"
+    return _project_dir() / "goal.md"
 
 
 _GOAL_MD_HEADING = "## Supervisor-added sub-phases (auto)"
@@ -553,7 +707,7 @@ def _add_worker_subgoal(mgr, text: str) -> bool:
 MEMORY_NUDGE_LIMIT = 3   # ignored memory nudges in a row -> escalate
 
 
-def _memory_order(suggestion: str, only: bool = False) -> str:
+def _memory_order(suggestion: str) -> str:
     text = ("MEMORY.md was not updated this turn. A /goal run updates it after every discovery or failed "
             f"approach and before ending a turn. Your FIRST tool call must be patch on {_memory_path()} (read it "
             "once first only if its content is not in your context; don't re-read it after that): overwrite "
@@ -562,8 +716,6 @@ def _memory_order(suggestion: str, only: bool = False) -> str:
             "append one Session Log line with a YYYY-MM-DD HH:MM timestamp.")
     if suggestion.strip():
         text += "\nThe supervisor suggests recording:\n" + suggestion.strip()
-    if only:
-        text += "\nDo ONLY this MEMORY.md update this turn, then stop: the goal is paused for the user."
     return text
 
 
@@ -597,9 +749,8 @@ _NUMBER_RE = re.compile(r"0x[0-9a-fA-F]+|\d+")
 COMPRESSION_MARKER = "⟪HERMES-CONTEXT-COMPRESSION"
 
 # REA (mcp__rea__*) calls can run for many minutes (Ghidra/JADX analysis), and REA's own remediation asks
-# for status polls and retries after a provider_timeout. So REA gets higher identical-call limits, and the
-# guard never interrupts the turn while a REA call is in flight: an interrupt (agent.interrupt) would cut the
-# call off and can throw away the analysis. A loop detected meanwhile is deferred until the call returns.
+# for status polls and retries after a provider_timeout. So REA gets higher identical-call limits. A nudge never
+# cuts a running REA call off: agent.steer waits for the tool batch.
 REA_PREFIX = "mcp__rea__"
 REA_REPEAT_LIMIT = 3              # identical REA analysis calls per turn
 REA_POLL_REPEAT_LIMIT = 10        # identical REA status/inspection polls per turn
@@ -612,9 +763,6 @@ def _repeat_limit(tool_name: str) -> int:
                 or short in ("binary_session", "check_build_task"))
         return REA_POLL_REPEAT_LIMIT if poll else REA_REPEAT_LIMIT
     return REPEAT_LIMITS.get(tool_name, DEFAULT_REPEAT_LIMIT)
-
-
-_turn = {"calls": {}, "previews": {}, "rea_inflight": set(), "deferred_interrupt": None}
 
 
 def _call_key(tool_name: str, args) -> str:
@@ -666,14 +814,14 @@ def _clarify_choices(a: dict) -> list:
 def _large_read_clamp(args: dict) -> int | None:
     """Limit to impose on a read_file of a large file with no (or too big a) limit, else None.
     Clamping instead of blocking: a blocked call gives a weak local model nothing new, so it re-sends
-    the identical call until the turn is interrupted. A clamped read returns real lines plus read_file's
+    the identical call until the turn is ended. A clamped read returns real lines plus read_file's
     own "showing 1-200 of N lines" continuation hint."""
     path = args.get("path") or args.get("file_path")
     if not path:
         return None
     p = Path(path)
     if not p.is_absolute():
-        p = Path(os.environ.get("TERMINAL_CWD") or os.getcwd()) / p
+        p = _project_dir() / p
     try:
         size = p.stat().st_size
     except Exception:
@@ -688,50 +836,42 @@ def _large_read_clamp(args: dict) -> int | None:
     return None
 
 
-BLOCKS_BEFORE_INTERRUPT = 2       # re-sent blocked calls before the turn is interrupted and the goal paused
-FORCE_END_AFTER_INTERRUPTS = 3    # stuck-call interrupts in a row for the same call before the turn is force-ended
+BLOCKS_BEFORE_NUDGE = 2       # re-sent blocked calls before the agent is nudged
+FORCE_END_AFTER_NUDGES = 3    # stuck-call nudges in a row for the same call before the turn is force-ended
 
 
-def _interrupt_turn(ctx, msg: str, log_entry: dict, say: str) -> None:
-    """Send a non-queued interrupt (like the user typing mid-run): it stops the current turn and runs as the
-    next turn, WITHOUT pausing the goal — Hermes skips its pause-on-interrupt when a real message is queued.
-    Deferred while a REA call is in flight (an interrupt would cut the analysis off)."""
-    if _turn.get("interrupted"):
-        return
-    with _lock:
-        if _turn.get("rea_inflight"):
-            if _turn.get("deferred_interrupt") is None:
-                _turn["deferred_interrupt"] = (msg, log_entry, say)
-                _log({**log_entry, "guard": "interrupt_deferred", "for": log_entry.get("guard"),
-                      "rea_inflight": len(_turn["rea_inflight"])})
-            return
+def _nudge_turn(msg: str, log_entry: dict, say: str) -> None:
+    """Put a message into the running turn, delivered as its own user row after the current tool batch. The turn and
+    the goal go on, and no running tool is stopped."""
+    agent = _agent()
     try:
-        ok = ctx.inject_message(msg)
+        ok = bool(agent is not None and agent.steer(msg))
     except Exception:
+        logger.warning("goal-supervisor: could not nudge the turn", exc_info=True)
         ok = False
-    _turn["interrupted"] = ok   # if injection failed, blocking every later call would just spin the turn
-    _log({**log_entry, "injected": ok, "paused": False})
-    _say(say)
+    _turn["nudged"] = _turn["nudged"] or ok
+    _log({**log_entry, "delivered": ok})
+    if ok:
+        _say(say)
 
 
-def _interrupt_stuck_turn(ctx, key: str, tool_name: str, a: dict) -> None:
-    """The model kept re-sending a call the guard already blocked: interrupt so it checkpoints to MEMORY.md
-    and switches approach, then the goal loop continues on its own. The interrupt starts a fresh turn, which
-    resets the per-turn counts, so a model that ignores it re-runs the same call turn after turn (40 interrupts
-    in an hour, 2026-12-12). The FORCE_END_AFTER_INTERRUPTS-th interrupt in a row for the same call ends the
-    turn with a summary instead (_force_end_turn)."""
-    if _turn.get("interrupted") or _turn.get("stuck_counted"):
-        return   # one count per turn (a deferred interrupt is re-attempted on every later block)
-    _turn["stuck_counted"] = True
+def _nudge_stuck_turn(key: str, tool_name: str, a: dict, request_id) -> None:
+    """The model kept re-sending a call the guard already blocked: tell it to checkpoint to MEMORY.md and switch
+    approach. The FORCE_END_AFTER_NUDGES-th nudge in a row for the same call ends the turn with a summary instead
+    (_force_end_turn). One nudge per model request: the rest of its batch was sent before the model could read it."""
+    if request_id and request_id == _turn["nudge_request"]:
+        return
+    _turn["nudge_request"] = request_id
+    _turn["blocks"][key] = 0
     with _lock:
         s = _state.get("stuck_streak") or {}
         n = s.get("n", 0) + 1 if s.get("key") == key else 1
         _state["stuck_streak"] = {"key": key, "n": n}
-    if n >= FORCE_END_AFTER_INTERRUPTS and _force_end_turn(ctx, tool_name, a, n):
+    if n >= FORCE_END_AFTER_NUDGES and _force_end_turn(tool_name, a, n):
         return
     what = f"{tool_name}({_clip(json.dumps(a), 200)})"
-    # After these interrupts the model re-oriented instead of acting: it re-read MEMORY.md and goal.md and re-ran
-    # its old ls/objdump calls, never patching MEMORY.md (6 interrupts in a row, 2026-12-12). So the order names the
+    # After a looser nudge the model re-oriented instead of acting: it re-read MEMORY.md and goal.md and re-ran
+    # its old ls/objdump calls, never patching MEMORY.md (6 in a row, 2026-12-12). So the order names the
     # exact next call and forbids the re-orientation.
     reading_memory = tool_name == "read_file" and Path(str(a.get("path") or "")).name == "MEMORY.md"
     msg = ("[Supervisor] You have re-sent the same tool call several times with nothing changing in between: "
@@ -747,34 +887,33 @@ def _interrupt_stuck_turn(ctx, key: str, tool_name: str, a: dict) -> None:
            "never copy an earlier tool call's arguments (Hermes shortens old ones). The goal is still running; "
            "you do not need to wait for the user.")
     _state["banned"][key] = tool_name
-    if _goal_active(ctx):
-        _memory_due_set("the supervisor interrupted your last turn for re-sending a call")
-    _interrupt_turn(ctx, msg, {"guard": "interrupt", "tool": tool_name, "args": _clip(json.dumps(a), 300)},
-                    "↪ Supervisor: agent repeated a blocked call; nudged it to checkpoint and switch approach (goal still running).")
+    if _goal_active():
+        _memory_due_set("the supervisor told you to stop re-sending a call")
+    _nudge_turn(msg, {"guard": "nudge", "tool": tool_name, "args": _clip(json.dumps(a), 300)},
+                "↪ Supervisor: agent repeated a blocked call; nudged it to checkpoint and switch approach (goal still running).")
 
 
-def _force_end_turn(ctx, tool_name: str, a: dict, n: int) -> bool:
+def _force_end_turn(tool_name: str, a: dict, n: int) -> bool:
     """End the turn the way Hermes ends one that runs out of iterations: use up this turn's iteration budget
     (Hermes makes a new one each turn), so the loop stops after the current tool batch and the finalizer asks
     the model for a toolless summary of what it found. That summary is the turn's reply: post_llm_call then
     runs a supervisor review with the forced end in its prompt and steers the next turn away from the call.
-    No interrupt is injected. False (caller falls back to the interrupt) if the agent can't be reached."""
-    agent = getattr(getattr(getattr(ctx, "_manager", None), "_cli_ref", None), "agent", None)
-    budget = getattr(agent, "iteration_budget", None)
+    False (caller falls back to a nudge) if the agent can't be reached."""
+    budget = getattr(_agent(), "iteration_budget", None)
     try:
         with budget._lock:
             budget._used = budget.max_total
     except Exception:
-        logger.warning("goal-supervisor: could not exhaust the iteration budget; interrupting instead", exc_info=True)
+        logger.warning("goal-supervisor: could not exhaust the iteration budget; nudging instead", exc_info=True)
         return False
-    _turn["interrupted"] = True   # block the rest of this tool batch
+    _turn["ending"] = True   # block the rest of this tool batch
     args = _clip(json.dumps(a), 300)
     with _lock:
-        _state["forced_end"] = {"tool": tool_name, "args": args, "interrupts": n - 1}
+        _state["forced_end"] = {"tool": tool_name, "args": args, "nudges": n - 1}
         _state["stuck_streak"] = None
-    _log({"guard": "force_end", "tool": tool_name, "args": args, "interrupts": n})
-    _say(f"⏹  Supervisor: agent got stuck on the same {tool_name} call {n} turns in a row (ignored {n - 1} "
-         "interrupts); ending the turn with a summary, then reviewing it (goal still running).")
+    _log({"guard": "force_end", "tool": tool_name, "args": args, "nudges": n})
+    _say(f"⏹  Supervisor: agent got stuck on the same {tool_name} call (ignored {n - 1} "
+         "nudges); ending the turn with a summary, then reviewing it (goal still running).")
     return True
 
 
@@ -850,11 +989,11 @@ def _timeout_message(tool_name: str, a: dict, kind: str, evidence: str, secs: fl
                 "1. Commit this to MEMORY.md under Verified Findings as a standing rule (this timeout is the evidence): "
                 f"\"Running `{_clip(cmd, 160) or tool_name}` in the foreground blocks the tool until the {secs:.0f} s limit; "
                 "start it with terminal(background=true) and observe it with separate calls.\" Add one Session Log line.\n"
-                f"2. Check whether it is still running from the abandoned call (process(action=\"list\") or "
+                f"2. Check whether it is still running from the abandoned call (process_manage(action=\"list\") or "
                 "`pgrep -af <name>`) so you don't start a second copy.\n"
                 "3. (Re)start it with terminal(background=true) (add notify_on_complete=true only if it exits on its own), "
                 "then evaluate its behaviour with separate tool calls while it runs: its log file, "
-                "process(action=\"poll\"), screenshots, or the matching MCP tools.\n")
+                "process_manage(action=\"poll\"), screenshots, or the matching MCP tools.\n")
     else:
         body = ("A call that should finish ran for the whole time limit. Do NOT re-run it unchanged.\n"
                 "Before moving on:\n"
@@ -868,21 +1007,21 @@ def _timeout_message(tool_name: str, a: dict, kind: str, evidence: str, secs: fl
     return head + body + "The goal is still running; continue it after these steps. You do not need to wait for the user."
 
 
-def _on_tool_timeout(ctx, tool_name: str, a: dict, duration_ms) -> None:
+def _on_tool_timeout(tool_name: str, a: dict, duration_ms) -> None:
     secs = (duration_ms or 0) / 1000 or 420.0
     kind, evidence = _classify_timeout(tool_name, a)
-    _interrupt_turn(ctx, _timeout_message(tool_name, a, kind, evidence, secs),
-                    {"guard": "tool_timeout", "tool": tool_name, "kind": kind, "evidence": evidence,
-                     "secs": round(secs, 1), "args": _clip(json.dumps(a), 300)},
-                    f"⏱  Supervisor: {tool_name} hit the {secs:.0f} s limit ({kind.replace('_', ' ')}); "
-                    "interrupted with guidance (goal still running).")
+    _nudge_turn(_timeout_message(tool_name, a, kind, evidence, secs),
+                {"guard": "tool_timeout", "tool": tool_name, "kind": kind, "evidence": evidence,
+                 "secs": round(secs, 1), "args": _clip(json.dumps(a), 300)},
+                f"⏱  Supervisor: {tool_name} hit the {secs:.0f} s limit ({kind.replace('_', ' ')}); "
+                "gave the agent guidance (goal still running).")
 
 
 # ---------------------------------------------------------------- MEMORY.md checkpoint enforcement
-# A worded order did nothing: after 11 "checkpoint to MEMORY.md" interrupts the work agent re-read files and re-ran
+# A worded order did nothing: after 11 "checkpoint to MEMORY.md" messages the work agent re-read files and re-ran
 # old commands every time, and 652 messages held no MEMORY.md write at all (2026-12-12). So once a checkpoint is due,
 # every call except reading and patching MEMORY.md/goal.md is blocked until MEMORY.md's bytes change. It comes due
-# after a stuck-call interrupt, after a review that found MEMORY.md untouched, and after MEMORY_CHECKPOINT_CALLS tool
+# after a stuck-call nudge, after a review that found MEMORY.md untouched, and after MEMORY_CHECKPOINT_CALLS tool
 # calls in a row without a change, so a 200-call turn checkpoints as it goes instead of only at its end. Only in an
 # active /goal whose cwd has a MEMORY.md.
 MEMORY_CHECKPOINT_CALLS = 40      # tool calls since MEMORY.md last changed before a checkpoint comes due
@@ -891,9 +1030,9 @@ MEMORY_DUE_BLOCK_LIMIT = 5        # blocked calls before the block lifts for the
 _CHECKPOINT_FILES = ("MEMORY.md", "goal.md")
 
 
-def _goal_active(ctx) -> bool:
+def _goal_active() -> bool:
     try:
-        mgr = ctx._manager._cli_ref._get_goal_manager()
+        mgr = _goal_manager()
         return mgr is not None and mgr.is_active()
     except Exception:
         return False
@@ -925,7 +1064,7 @@ def _memory_due_block(tool_name: str, a: dict) -> dict | None:
     if tool_name == "read_file" and name in _CHECKPOINT_FILES and due["reads"] < MEMORY_DUE_READS:
         due["reads"] += 1
         return None
-    if tool_name == "todo":
+    if tool_name in ("todo_list", "todo"):
         return None
     due["blocks"] += 1
     if due["blocks"] > MEMORY_DUE_BLOCK_LIMIT:
@@ -944,10 +1083,10 @@ def _memory_due_block(tool_name: str, a: dict) -> dict | None:
         f"{MEMORY_DUE_BLOCK_LIMIT}; each ignored order is reported to the user.)")}
 
 
-def _memory_checkpoint_guard(ctx, tool_name: str, a: dict) -> dict | None:
+def _memory_checkpoint_guard(tool_name: str, a: dict) -> dict | None:
     """Pre-call MEMORY.md enforcement for an active /goal: the due-checkpoint block, and the call counter that
     makes a checkpoint due mid-turn."""
-    if not _goal_active(ctx):
+    if not _goal_active():
         return None
     if not _state.get("memory_due"):
         h = _memory_hash()
@@ -961,107 +1100,95 @@ def _memory_checkpoint_guard(ctx, tool_name: str, a: dict) -> dict | None:
     return _memory_due_block(tool_name, a)
 
 
-def _make_pre_tool_call(ctx):
-    def _on_pre_tool_call(tool_name=None, args=None, tool_call_id=None, **_kw):
-        if os.environ.get("GOAL_SUPERVISOR_CHILD") or DISABLED_FLAG.exists() or not tool_name:
-            return None
-        a = _args_dict(args)
-        if _turn.get("interrupted"):
-            return {"action": "block", "message": "[Supervisor guard] Turn is being stopped; no more tool calls."}
-        if tool_name == "clarify" and _goal_active(ctx):
-            # The agent uses clarify mid-turn to ask the user directly, which bypasses the supervisor. During a
-            # goal loop, picking the next in-plan lead/approach is the supervisor's job: block a directional
-            # clarify and make the agent end the turn so the review sets the focus. A clarify whose OWN CHOICES
-            # name a user-reserved action (sign-in, sudo, destructive) still goes straight to the user.
-            choices = _clarify_choices(a)
-            if not any(_reserved_hit(c) for c in choices):
-                _log({"guard": "clarify_to_supervisor", "choices": _clip(json.dumps(choices), 300)})
-                return _blocked(ctx, _call_key(tool_name, a), tool_name, a, (
-                    "[Supervisor guard] Blocked: during a /goal loop, which in-plan lead or approach to pursue "
-                    "next is the supervisor's decision, not the user's, so don't ask it with clarify. End this "
-                    "turn now with a short reply: list the options you were about to offer and say which one you "
-                    "recommend and why. The supervisor reviews the turn, sets the next step, and asks the user "
-                    "itself if the choice truly needs them. Use clarify only when a choice needs a user-reserved "
-                    "decision (sign-in/credentials, sudo/system changes, or something destructive or outward-facing)."))
-        mem_block = _memory_checkpoint_guard(ctx, tool_name, a)
-        if mem_block is not None:
-            return mem_block
-        clamp = _large_read_clamp(a) if tool_name == "read_file" else None
-        key = _call_key(tool_name, a)
-        shape = _shape_key(tool_name, a)
-        banned = next((k for k in (key, shape) if k and k in _state["banned"]), None)
-        if banned is not None:
-            # The per-turn counts reset with each interrupt, so without this the call that set it off ran again
-            # every turn (the same ls after interrupts at 4 turns in a row, 2026-12-12).
-            _log({"guard": "banned", "tool": tool_name, "args": _clip(json.dumps(a), 300)})
-            return _blocked(ctx, banned, tool_name, a, (
-                f"[Supervisor guard] Blocked: this {tool_name} call is ruled out. An earlier interrupt stopped your "
-                "turn because you kept re-sending it, and no file has been edited since, so it cannot return "
-                "anything new. Its result is already in your context: use it, or take a different approach."))
-        if COMPRESSION_MARKER in json.dumps(a, ensure_ascii=False):   # the key has the marker ASCII-escaped
-            _log({"guard": "compressed_args", "tool": tool_name, "args": _clip(json.dumps(a), 300)})
-            return _blocked(ctx, key, tool_name, a, (
-                f"[Supervisor guard] Blocked: this {tool_name} call contains Hermes' {COMPRESSION_MARKER} …⟫ marker. "
-                "You copied it from an earlier call that Hermes shortened to save context, so it is incomplete and "
-                "would not do what the original did. Write the full call again from what you need now; never copy "
-                "an earlier call's arguments."))
-        n = _turn["calls"].get(key, 0)
-        if n >= _repeat_limit(tool_name):
-            prev = _turn["previews"].get(key, "")
-            _log({"guard": "repeat", "tool": tool_name, "count": n + 1, "args": _clip(json.dumps(a), 300)})
-            return _blocked(ctx, key, tool_name, a, (
-                f"[Supervisor guard] Blocked: you already made this exact {tool_name} call {n} times this turn "
-                f"with no file edit in between. Last result began: {_clip(prev, 400) or '(not captured)'}\n"
-                "Repeating it will not change the answer, and re-sending it again will stop your turn. Use that "
-                "result, change the path/pattern/offset, or try a different approach; if you are stuck, record "
-                "what you found in MEMORY.md and say what is blocking you."))
-        if shape is not None:
-            s = _turn["calls"].get(shape, 0)
-            if s >= SHAPE_REPEAT_LIMITS[tool_name]:
-                _log({"guard": "shape_repeat", "tool": tool_name, "count": s + 1, "args": _clip(json.dumps(a), 300)})
-                return _blocked(ctx, shape, tool_name, a, (
-                    f"[Supervisor guard] Blocked: you have run this {tool_name} command {s} times this turn with "
-                    "only its numbers (addresses, offsets, line ranges) changed. Nudging the range is not finding "
-                    "the answer. Treat this lead as exhausted: record it in MEMORY.md under Confirmed Dead Ends with "
-                    "what each attempt returned, then try a different tool or the next hypothesis in your plan."))
-            _turn["calls"][shape] = s + 1
-        _turn["calls"][key] = n + 1
-        if tool_name.startswith(REA_PREFIX):
-            with _lock:
-                _turn["rea_inflight"].add(tool_call_id or key)
-        if clamp is not None:
-            _turn.setdefault("alias", {})[_call_key(tool_name, {**a, "limit": clamp})] = key
-            _log({"guard": "large_read_clamp", "tool": tool_name, "path": a.get("path"), "limit": clamp})
-            return {"action": "modify", "args": {"limit": clamp}}
+def _on_pre_tool_call(tool_name=None, args=None, session_id=None, api_request_id=None, **_kw):
+    if DISABLED_FLAG.exists() or not tool_name or not _enter(session_id):
         return None
-    return _on_pre_tool_call
+    a = _args_dict(args)
+    _blocked = functools.partial(_block_call, request_id=api_request_id)
+    if _turn["ending"]:
+        return {"action": "block", "message": "[Supervisor guard] Turn is being stopped; no more tool calls."}
+    if tool_name == "clarify" and _goal_active():
+        # The agent uses clarify mid-turn to ask the user directly, which bypasses the supervisor. During a
+        # goal loop, picking the next in-plan lead/approach is the supervisor's job: block a directional
+        # clarify and make the agent end the turn so the review sets the focus. A clarify whose OWN CHOICES
+        # name a user-reserved action (sign-in, sudo, destructive) still goes straight to the user.
+        choices = _clarify_choices(a)
+        if not any(_reserved_hit(c) for c in choices):
+            _log({"guard": "clarify_to_supervisor", "choices": _clip(json.dumps(choices), 300)})
+            return _blocked(_call_key(tool_name, a), tool_name, a, (
+                "[Supervisor guard] Blocked: during a /goal loop, which in-plan lead or approach to pursue "
+                "next is the supervisor's decision, not the user's, so don't ask it with clarify. End this "
+                "turn now with a short reply: list the options you were about to offer and say which one you "
+                "recommend and why. The supervisor reviews the turn, sets the next step, and asks the user "
+                "itself if the choice truly needs them. Use clarify only when a choice needs a user-reserved "
+                "decision (sign-in/credentials, sudo/system changes, or something destructive or outward-facing)."))
+    mem_block = _memory_checkpoint_guard(tool_name, a)
+    if mem_block is not None:
+        return mem_block
+    clamp = _large_read_clamp(a) if tool_name == "read_file" else None
+    key = _call_key(tool_name, a)
+    shape = _shape_key(tool_name, a)
+    banned = next((k for k in (key, shape) if k and k in _state["banned"]), None)
+    if banned is not None:
+        # The per-turn counts reset with each turn, so without this the call that set off a nudge ran again
+        # every turn (the same ls at 4 turns in a row, 2026-12-12).
+        _log({"guard": "banned", "tool": tool_name, "args": _clip(json.dumps(a), 300)})
+        return _blocked(banned, tool_name, a, (
+            f"[Supervisor guard] Blocked: this {tool_name} call is ruled out. The supervisor already told you to "
+            "stop re-sending it, and no file has been edited since, so it cannot return "
+            "anything new. Its result is already in your context: use it, or take a different approach."))
+    if COMPRESSION_MARKER in json.dumps(a, ensure_ascii=False):   # the key has the marker ASCII-escaped
+        _log({"guard": "compressed_args", "tool": tool_name, "args": _clip(json.dumps(a), 300)})
+        return _blocked(key, tool_name, a, (
+            f"[Supervisor guard] Blocked: this {tool_name} call contains Hermes' {COMPRESSION_MARKER} …⟫ marker. "
+            "You copied it from an earlier call that Hermes shortened to save context, so it is incomplete and "
+            "would not do what the original did. Write the full call again from what you need now; never copy "
+            "an earlier call's arguments."))
+    n = _turn["calls"].get(key, 0)
+    if n >= _repeat_limit(tool_name):
+        prev = _turn["previews"].get(key, "")
+        _log({"guard": "repeat", "tool": tool_name, "count": n + 1, "args": _clip(json.dumps(a), 300)})
+        return _blocked(key, tool_name, a, (
+            f"[Supervisor guard] Blocked: you already made this exact {tool_name} call {n} times this turn "
+            f"with no file edit in between. Last result began: {_clip(prev, 400) or '(not captured)'}\n"
+            "Repeating it will not change the answer, and re-sending it again will stop your turn. Use that "
+            "result, change the path/pattern/offset, or try a different approach; if you are stuck, record "
+            "what you found in MEMORY.md and say what is blocking you."))
+    if shape is not None:
+        s = _turn["calls"].get(shape, 0)
+        if s >= SHAPE_REPEAT_LIMITS[tool_name]:
+            _log({"guard": "shape_repeat", "tool": tool_name, "count": s + 1, "args": _clip(json.dumps(a), 300)})
+            return _blocked(shape, tool_name, a, (
+                f"[Supervisor guard] Blocked: you have run this {tool_name} command {s} times this turn with "
+                "only its numbers (addresses, offsets, line ranges) changed. Nudging the range is not finding "
+                "the answer. Treat this lead as exhausted: record it in MEMORY.md under Confirmed Dead Ends with "
+                "what each attempt returned, then try a different tool or the next hypothesis in your plan."))
+        _turn["calls"][shape] = s + 1
+    _turn["calls"][key] = n + 1
+    if clamp is not None:
+        _turn["alias"][_call_key(tool_name, {**a, "limit": clamp})] = key
+        _log({"guard": "large_read_clamp", "tool": tool_name, "path": a.get("path"), "limit": clamp})
+        return {"action": "modify", "args": {"limit": clamp}}
+    return None
 
 
-def _blocked(ctx, key: str, tool_name: str, a: dict, message: str) -> dict:
-    blocks = _turn.setdefault("blocks", {})
+def _block_call(key: str, tool_name: str, a: dict, message: str, request_id=None) -> dict:
+    blocks = _turn["blocks"]
     blocks[key] = blocks.get(key, 0) + 1
-    if blocks[key] > BLOCKS_BEFORE_INTERRUPT:
-        _interrupt_stuck_turn(ctx, key, tool_name, a)
+    if blocks[key] > BLOCKS_BEFORE_NUDGE:
+        _nudge_stuck_turn(key, tool_name, a, request_id)
     return {"action": "block", "message": message}
 
 
-def _on_post_tool_call(tool_name=None, args=None, result=None, status=None, tool_call_id=None, ctx=None,
+def _on_post_tool_call(tool_name=None, args=None, result=None, status=None, session_id=None,
                        error_type=None, duration_ms=None, **_kw):
-    if os.environ.get("GOAL_SUPERVISOR_CHILD") or not tool_name:
+    if not tool_name or not _enter(session_id):
         return None
     a = _args_dict(args)
     if error_type or (status and status not in ("ok", "success", "completed")):
-        _turn["failed"] = _turn.get("failed", 0) + 1
-    if tool_name.startswith(REA_PREFIX):
-        with _lock:
-            _turn["rea_inflight"].discard(tool_call_id or _call_key(tool_name, a))
-            deferred = _turn["deferred_interrupt"] if not _turn["rea_inflight"] else None
-            if deferred is not None:
-                _turn["deferred_interrupt"] = None
-        if deferred is not None and ctx is not None:
-            _interrupt_turn(ctx, *deferred)   # the REA call has returned; now stop the loop
-    if (status == "timeout" or error_type == "tool_timeout") and ctx is not None and not DISABLED_FLAG.exists():
-        _on_tool_timeout(ctx, tool_name, a, duration_ms)
+        _turn["failed"] += 1
+    if (status == "timeout" or error_type == "tool_timeout") and not DISABLED_FLAG.exists():
+        _on_tool_timeout(tool_name, a, duration_ms)
         return None
     if tool_name in MUTATING_TOOLS and status in (None, "ok", "success", "completed"):
         # An edit is progress: identical re-checks are legitimate again. Not for no-op patches or MEMORY.md
@@ -1072,46 +1199,40 @@ def _on_post_tool_call(tool_name=None, args=None, result=None, status=None, tool
             _state["banned"].clear()
         return None
     key = _call_key(tool_name, a)
-    key = _turn.get("alias", {}).get(key, key)
+    key = _turn["alias"].get(key, key)
     if not _is_guard_result(result):   # else the next block quotes the last block, nesting one per re-send
         _turn["previews"][key] = str(result or "")[:600]
     return None
 
 
-def _make_turn_start(ctx):
-    def on_pre_llm_call(**_kw):
-        if os.environ.get("GOAL_SUPERVISOR_CHILD"):
-            return None
-        _turn["calls"].clear()
-        _turn["previews"].clear()
-        _turn["blocks"] = {}
-        _turn["alias"] = {}
-        _turn["interrupted"] = False
-        _turn["failed"] = 0
-        _turn["stuck_counted"] = False
-        _turn["rea_inflight"] = set()
-        _turn["deferred_interrupt"] = None
-        _state["mem_hash_at_turn_start"] = _memory_hash()
-        if DISABLED_FLAG.exists():
-            return None
-        cli = getattr(getattr(ctx, "_manager", None), "_cli_ref", None)
-        try:
-            mgr = cli._get_goal_manager() if cli is not None else None
-            if mgr is not None and mgr.is_active():
-                _git_checkpoint(Path(os.environ.get("TERMINAL_CWD") or os.getcwd()), _kw.get("session_id"),
-                                mgr.state.turns_used, "Tree before the turn ran.", start=True)
-                parts = [_memory_reminder()]
-                key = _goal_key(_kw.get("session_id"), mgr.state.goal)
-                f = _current_focus(key)
-                if f:
-                    parts.insert(0, _turn_focus_block(f, mgr.state.goal))
-                elif key not in _state["reviewed"]:
-                    parts.insert(0, _first_turn_brief(mgr.state.goal))
-                return {"context": "\n\n".join(parts)}
-        except Exception:
-            pass
+def _on_pre_llm_call(session_id=None, **_kw):
+    if not _enter(session_id):
         return None
-    return on_pre_llm_call
+    _session()["turn"] = _fresh_turn()
+    _state["mem_hash_at_turn_start"] = _memory_hash()
+    steers = _goal_hooks()["steers"]
+    if DISABLED_FLAG.exists():
+        return None
+    try:
+        mgr = _goal_manager()
+        goal, steer = steers.get(session_id) or (None, "")   # still held: a user message, a wait or a pause came first
+        if mgr is None or not mgr.has_goal() or mgr.state.goal != goal:
+            steers.pop(session_id, None)   # a steer never outlives its goal
+            steer = ""
+        if mgr is not None and mgr.is_active():
+            steers.pop(session_id, None)
+            _git_checkpoint(_project_dir(), session_id, mgr.state.turns_used, "Tree before the turn ran.", start=True)
+            parts = [steer] if steer else []
+            key = _goal_key(mgr.state.goal)
+            f = _current_focus(key)
+            if f:
+                parts.append(_turn_focus_block(f, mgr.state.goal))
+            elif key not in _state["reviewed"]:
+                parts.append(_first_turn_brief(mgr.state.goal))
+            return {"context": "\n\n".join([*parts, _memory_reminder()])}
+    except Exception:
+        logger.warning("goal-supervisor: turn start failed", exc_info=True)
+    return None
 
 
 # ---------------------------------------------------------------- trouble-only reviews (thinking sessions)
@@ -1125,11 +1246,11 @@ _DONE_OR_BLOCKED_RE = re.compile(
     r"\b(i am|i'm) (blocked|stuck)\b|\bblocked (on|by)\b|can(no|')t proceed|out of (ideas|leads)", re.I)
 
 
-def _thinking_session(cli) -> bool:
+def _thinking_session() -> bool:
     """True when the live agent sends enable_thinking: true. Read from the agent's own request overrides, not the
     provider's name: Hermes runs every named provider as 'custom', and /model carries the overrides across."""
     try:
-        extra = (getattr(getattr(cli, "agent", None), "request_overrides", None) or {}).get("extra_body") or {}
+        extra = (getattr(_agent(), "request_overrides", None) or {}).get("extra_body") or {}
         return (extra.get("chat_template_kwargs") or {}).get("enable_thinking") is True
     except Exception:
         return False
@@ -1142,8 +1263,8 @@ def _trouble_signals(response: str, had_tools: bool, mem_changed: bool | None, f
         sig.append(f"{_turn['failed']} tool call(s) failed or timed out")
     if _turn.get("blocks"):
         sig.append("a guard blocked a repeated call")
-    if _turn.get("interrupted") or forced:
-        sig.append("the turn was interrupted")
+    if _turn["nudged"] or forced:
+        sig.append("the turn was nudged or force-ended")
     if not had_tools:
         sig.append("no tool calls (stalled, summarising or asking)")
     if mem_changed is False and had_tools:
@@ -1238,9 +1359,10 @@ def _git_deny_reason(root: Path, rel: str, extra: list) -> str | None:
 
 
 def _git_index(root: Path) -> dict:
-    """A private index per repo, so neither the agent's nor the user's staging is touched."""
+    """A private index per repo and session, so neither the agent's, the user's nor another session's staging is
+    touched between a turn's snapshot and its commit."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    return {"GIT_INDEX_FILE": str(STATE_DIR / f"git-index-{hashlib.sha1(str(root).encode()).hexdigest()[:12]}")}
+    return {"GIT_INDEX_FILE": str(STATE_DIR / f"git-index-{hashlib.sha1(f"{root}|{_session()['key']}".encode()).hexdigest()[:12]}")}
 
 
 def _git_snapshot(root: Path, scope: str, extra_deny: list) -> tuple[str, str, str, list]:
@@ -1680,279 +1802,261 @@ def _push_async(trigger: str) -> threading.Thread | None:
                 if done:
                     _log(done)
                     _say(f"🚀 Supervisor pushed {done['commits']} commit(s), squashed, to {done['branch']} "
-                         f"({done['why']}): {done['pr']}")
+                         f"({done['why']}): {done['pr']}", after_turn=True)
             except _PushBlocked as exc:
                 _log({"git": "push_blocked", "trigger": trigger, "branch": branch, "error": _clip(str(exc), 900)})
-                _say(f"⚠  Supervisor: nothing pushed: {_clip(str(exc), 400)}")
+                _say(f"⚠  Supervisor: nothing pushed: {_clip(str(exc), 400)}", after_turn=True)
                 _notify("Hermes supervisor: push blocked", str(exc))
             except Exception as exc:
                 logger.warning("goal-supervisor: push failed", exc_info=True)
                 _log({"git": "push_failed", "trigger": trigger, "branch": branch, "error": _clip(str(exc), 600)})
-                _say(f"⚠  Supervisor: push for review failed ({_clip(str(exc), 200)}); the commits are kept on {branch}.")
-    t = threading.Thread(target=run, name="goal-supervisor-push", daemon=True)
+                _say(f"⚠  Supervisor: push for review failed ({_clip(str(exc), 200)}); the commits are kept on {branch}.",
+                     after_turn=True)
+    t = threading.Thread(target=contextvars.copy_context().run, args=(run,), name="goal-supervisor-push", daemon=True)
     t.start()
     return t
 
 
-def _watch_goal_done(mgr) -> None:
-    """The stock judge marks the goal done after post_llm_call has returned, and no hook reports it: wrap this
-    manager's evaluate_after_turn once."""
-    if "evaluate_after_turn" in vars(mgr):
-        return
-    judge = mgr.evaluate_after_turn
-
-    def evaluate_after_turn(*a, **kw):
-        decision = judge(*a, **kw)
-        if isinstance(decision, dict) and decision.get("status") == "done" and decision.get("verdict") != "inactive":
-            _push_async("done")
-        return decision
-    mgr.evaluate_after_turn = evaluate_after_turn
-
-
 # ---------------------------------------------------------------- hook
-def _make_hook(ctx):
-    def on_post_llm_call(session_id=None, user_message=None, assistant_response=None,
-                         conversation_history=None, model=None, **_kw):
-        if os.environ.get("GOAL_SUPERVISOR_CHILD") or DISABLED_FLAG.exists():
+def _on_post_llm_call(session_id=None, user_message=None, assistant_response=None,
+                      conversation_history=None, model=None, **_kw):
+    if DISABLED_FLAG.exists() or not _enter(session_id):
+        return
+    try:
+        mgr = _goal_manager()
+    except Exception:
+        return
+    if mgr is None or not mgr.is_active() or mgr.state is None:
+        return
+    if not (assistant_response or "").strip():
+        return
+
+    turn_context = contextvars.copy_context()
+    _goal_hooks()["done"][session_id] = lambda: turn_context.copy().run(_push_async, "done")
+    t0 = time.monotonic()
+    state = mgr.state
+    goal_key = _goal_key(state.goal)
+    with _lock:
+        if _state["goal_key"] != goal_key:
+            _state.update(goal_key=goal_key, consecutive_steers=0, total_steers=0, recent=[],
+                          consecutive_failopen=0, banned={}, memory_due=None, calls_since_memory=0,
+                          skipped_in_row=0)
+    focus = _current_focus(goal_key)
+    _state["reviewed"].add(goal_key)   # turn 1 is over: later turns get the supervisor's focus, not the brief
+    cwd = _project_dir()
+    base = {"session": session_id, "turns_used": state.turns_used}
+    # Before the review, so every turn is snapshotted even when the review is skipped, fails or times out.
+    cp = _git_checkpoint(cwd, session_id, state.turns_used, assistant_response)
+
+    history = list(conversation_history or [])
+    had_tools = "(no tool calls this turn)" not in _turn_trace(history)
+    start_hash, end_hash = _state.get("mem_hash_at_turn_start"), _memory_hash()
+    mem_changed = None if start_hash is None or end_hash is None else start_hash != end_hash
+    if mem_changed is False and had_tools:
+        _state["turns_without_memory"] += 1
+    elif mem_changed:
+        _state["turns_without_memory"] = 0
+
+    with _lock:   # a turn that ended with a reply breaks a nudge streak
+        forced = _state.pop("forced_end", None)
+        _state["stuck_streak"] = None
+
+    if _thinking_session():
+        trouble = _trouble_signals(assistant_response, had_tools, mem_changed, forced)
+        if not trouble and _state["skipped_in_row"] < THINKING_REVIEW_EVERY:
+            _state["skipped_in_row"] += 1
+            if focus is not None:
+                _save_focus(goal_key, None)   # a clean turn finished it; the worker goes back to goal.md's plan
+            _log(base | {"decision": "skipped", "reason": "thinking session, clean turn",
+                         "skipped_in_row": _state["skipped_in_row"], "focus_cleared": focus is not None,
+                         "memory_changed": mem_changed})
+            _say(f"✓ Supervisor: clean turn, review skipped (thinking session, "
+                 f"{_state['skipped_in_row']}/{THINKING_REVIEW_EVERY} before a routine review).")
+            _git_apply(cp, None)   # the hard cap still commits
             return
-        cli = getattr(getattr(ctx, "_manager", None), "_cli_ref", None)
-        if cli is None or not hasattr(cli, "_pending_input") or not hasattr(cli, "_get_goal_manager"):
-            return
-        try:
-            mgr = cli._get_goal_manager()
-        except Exception:
-            return
-        if mgr is None or not mgr.is_active() or mgr.state is None:
-            return
-        if not (assistant_response or "").strip():
-            return
+        _state["skipped_in_row"] = 0
+        _say("👁  Supervisor reviewing this turn: " + ("; ".join(trouble) if trouble else
+             f"routine review after {THINKING_REVIEW_EVERY} clean turns"))
+    else:
+        _say("👁  Supervisor reviewing this turn…")
+    try:
+        prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed, focus, forced, cp)
+        result = _run_supervisor(prompt, cwd, model)
+    except subprocess.TimeoutExpired:
+        _say("   Supervisor timed out; leaving it to the goal judge.")
+        _fail_open(mgr, base, f"supervisor timed out after {SUPERVISOR_TIMEOUT}s (fail-open)")
+        _git_apply(cp, None)
+        return
+    except Exception as exc:
+        _fail_open(mgr, base, f"supervisor error (fail-open): {exc}")
+        _git_apply(cp, None)
+        return
 
-        _watch_goal_done(mgr)
-        t0 = time.monotonic()
-        state = mgr.state
-        goal_key = _goal_key(session_id, state.goal)
-        with _lock:
-            if _state["goal_key"] != goal_key:
-                _state.update(goal_key=goal_key, consecutive_steers=0, total_steers=0, recent=[],
-                              consecutive_failopen=0, banned={}, memory_due=None, calls_since_memory=0,
-                              skipped_in_row=0)
-        focus = _current_focus(goal_key)
-        _state["reviewed"].add(goal_key)   # turn 1 is over: later turns get the supervisor's focus, not the brief
-        cwd = Path(os.environ.get("TERMINAL_CWD") or os.getcwd())
-        base = {"session": session_id, "turns_used": state.turns_used}
-        # Before the review, so every turn is snapshotted even when the review is skipped, fails or times out.
-        cp = _git_checkpoint(cwd, session_id, state.turns_used, assistant_response)
+    decision, reason, message = result["decision"], result["reason"], result["message"]
+    override = None
+    if decision == "steer":
+        why = _reserved_hit(message) or _reserved_question_in(assistant_response)
+        if why:
+            override, decision = f"guardrail: {why}", "escalate"
+            message = (f"The supervisor wanted to steer with:\n> {message}\n\n"
+                       f"but this touches a decision reserved for you. Work agent's last reply (tail):\n"
+                       f"> {_clip(assistant_response, 1200)}")
+        elif (not had_tools and _state["consecutive_steers"] >= MAX_CONSECUTIVE_STEERS - 1) or _state["total_steers"] >= MAX_STEERS_PER_GOAL:
+            override, decision = "guardrail: agent stalled (no tool calls) across repeated steers", "escalate"
+            message = f"The agent has stalled without making tool calls across several steers. Last proposed steer:\n> {message}\nReason: {reason}"
 
-        history = list(conversation_history or [])
-        had_tools = "(no tool calls this turn)" not in _turn_trace(history)
-        start_hash, end_hash = _state.get("mem_hash_at_turn_start"), _memory_hash()
-        mem_changed = None if start_hash is None or end_hash is None else start_hash != end_hash
-        if mem_changed is False and had_tools:
-            _state["turns_without_memory"] += 1
-        elif mem_changed:
-            _state["turns_without_memory"] = 0
-
-        with _lock:   # a turn that ended with a reply breaks an interrupt streak
-            forced = _state.pop("forced_end", None)
-            _state["stuck_streak"] = None
-
-        if _thinking_session(cli):
-            trouble = _trouble_signals(assistant_response, had_tools, mem_changed, forced)
-            if not trouble and _state["skipped_in_row"] < THINKING_REVIEW_EVERY:
-                _state["skipped_in_row"] += 1
-                if focus is not None:
-                    _save_focus(None)   # a clean turn finished it; the worker goes back to goal.md's plan
-                _log(base | {"decision": "skipped", "reason": "thinking session, clean turn",
-                             "skipped_in_row": _state["skipped_in_row"], "focus_cleared": focus is not None,
-                             "memory_changed": mem_changed})
-                _say(f"✓ Supervisor: clean turn, review skipped (thinking session, "
-                     f"{_state['skipped_in_row']}/{THINKING_REVIEW_EVERY} before a routine review).")
-                _git_apply(cp, None)   # the hard cap still commits
-                return
-            _state["skipped_in_row"] = 0
-            _say("👁  Supervisor reviewing this turn: " + ("; ".join(trouble) if trouble else
-                 f"routine review after {THINKING_REVIEW_EVERY} clean turns"))
-        else:
-            _say("👁  Supervisor reviewing this turn…")
-        try:
-            prompt = _build_prompt(state, user_message, assistant_response, history, cwd, mem_changed, focus, forced, cp)
-            result = _run_supervisor(prompt, cwd, model)
-        except subprocess.TimeoutExpired:
-            _say("   Supervisor timed out; leaving it to the goal judge.")
-            _fail_open(cli, mgr, base, f"supervisor timed out after {SUPERVISOR_TIMEOUT}s (fail-open)")
-            _git_apply(cp, None)
-            return
-        except Exception as exc:
-            _fail_open(cli, mgr, base, f"supervisor error (fail-open): {exc}")
-            _git_apply(cp, None)
-            return
-
-        decision, reason, message = result["decision"], result["reason"], result["message"]
-        override = None
-        if decision == "steer":
-            why = _reserved_hit(message) or _reserved_question_in(assistant_response)
-            if why:
-                override, decision = f"guardrail: {why}", "escalate"
-                message = (f"The supervisor wanted to steer with:\n> {message}\n\n"
-                           f"but this touches a decision reserved for you. Work agent's last reply (tail):\n"
-                           f"> {_clip(assistant_response, 1200)}")
-            elif (not had_tools and _state["consecutive_steers"] >= MAX_CONSECUTIVE_STEERS - 1) or _state["total_steers"] >= MAX_STEERS_PER_GOAL:
-                override, decision = "guardrail: agent stalled (no tool calls) across repeated steers", "escalate"
-                message = f"The agent has stalled without making tool calls across several steers. Last proposed steer:\n> {message}\nReason: {reason}"
-
-        # Forced end (deterministic): the agent ignored the in-turn interrupts, so the next turn's message names the
-        # call as ruled out whatever the review decided; an escalation pauses the goal anyway.
-        if forced and decision in ("continue", "steer"):
-            ban = (f"Your last turn was ended because you kept re-running {forced['tool']}({forced['args']}) after "
-                   f"{forced['interrupts']} interrupts told you to stop. That call is ruled out: do NOT run it again, "
-                   "or a variant that only reformats it. Its result is already in your context; use it, then take a "
-                   "different approach or the next step of the plan.")
-            if decision == "continue":
-                decision, message = "steer", ban
-                reason = f"{reason} | turn force-ended on a repeated call"
-            else:
-                message = ban + "\n\nThen: " + message
-
-        # MEMORY.md enforcement (deterministic): a working turn that left MEMORY.md untouched always gets an
-        # explicit update order; ignoring it MEMORY_NUDGE_LIMIT times in a row escalates.
-        memory_only_after_escalation = False
-        if mem_changed is False and had_tools:
-            if _state["turns_without_memory"] > MEMORY_NUDGE_LIMIT and decision != "escalate":
-                override, decision = "guardrail: agent ignored repeated MEMORY.md update orders", "escalate"
-                message = (f"MEMORY.md has not been updated for {_state['turns_without_memory']} working turns "
-                           f"despite supervisor orders. Last reply (tail):\n> {_clip(assistant_response, 800)}")
-            elif decision == "continue":
-                decision, message = "steer", _memory_order(result.get("memory", ""))
-                reason = f"{reason} | MEMORY.md not updated this turn"
-                _memory_due_set("MEMORY.md was not updated last turn")
-            elif decision == "steer":
-                message = _memory_order(result.get("memory", "")) + "\n\nThen: " + message
-                _memory_due_set("MEMORY.md was not updated last turn")
-            else:
-                memory_only_after_escalation = True
-
-        # Supervisor may propose documenting a new sub-phase (goal_md) and extending the worker's goal
-        # (subgoal). A milestone/goal SCOPE change stays the user's call -> escalate, never auto-apply.
-        proposed_goal_md = result.get("goal_md", "").strip()
-        proposed_subgoal = result.get("subgoal", "").strip()
-        if (proposed_goal_md or proposed_subgoal) and _scope_change(proposed_goal_md + "\n" + proposed_subgoal):
-            if decision != "escalate":
-                override, decision = "guardrail: milestone/goal scope change needs the user", "escalate"
-                message = ("The supervisor proposed a change to the milestone/goal scope, which is yours to decide:\n"
-                           f"> goal.md: {_clip(proposed_goal_md, 500)}\n> worker goal: {_clip(proposed_subgoal, 500)}")
-            proposed_goal_md = proposed_subgoal = ""   # never auto-apply a scope change
-
-        # Next-turn focus: the supervisor keeps the overall goal and hands the agent one scoped task per turn. Same
-        # guardrails as a steer: a focus that needs a user-reserved decision or changes the goal scope escalates.
-        new_task, new_check = result.get("focus", "").strip(), result.get("focus_check", "").strip()
-        adjust = result.get("goal_adjust", "none")
-        if new_task and decision != "escalate":
-            why = _reserved_hit(new_task) or ("changing milestone or goal scope" if _scope_change(new_task) else None)
-            if why:
-                override, decision = f"guardrail: focus touches {why}", "escalate"
-                message = (f"The supervisor wanted the next turn's task to be:\n> {new_task}\n\n"
-                           f"but this touches a decision reserved for you ({why}). Reason: {reason}")
-        # A focus kept past FOCUS_MAX_TURNS is flagged to the supervisor in its review prompt; one kept for
-        # FOCUS_ESCALATE_TURNS escalates. The judge sees one turn and keeps saying continue while the agent repeats it.
-        stuck_turns = focus.get("turns", 0) + 1 if focus is not None else 0
-        focus_stuck = (decision != "escalate" and stuck_turns >= FOCUS_ESCALATE_TURNS
-                       and (not new_task or new_task.lower() == focus["task"].lower()))
-        if focus_stuck:
-            override, decision = f"guardrail: one turn focus ran {stuck_turns} turns without being replaced", "escalate"
-            message = (f"The supervisor has kept the same turn focus for {stuck_turns} turns:\n> "
-                       f"{_clip(focus['task'], 500)}\n\nThe agent is probably repeating it. Last review: {reason}")
-        if decision == "escalate":
-            new_task = ""
-
-        if time.monotonic() - t0 > ACT_DEADLINE:
-            _fail_open(cli, mgr, base, "acted too late (fail-open)", proposed=decision)
-            return
-        if not result.get("_parse_failed"):
-            _state["consecutive_failopen"] = 0   # a finished review: the focus is being managed again
-
-        _log(base | {"decision": decision, "reason": reason, "message": message, "override": override,
-                     "parse_failed": result.get("_parse_failed", False), "exit": result.get("_exit"),
-                     "memory_changed": mem_changed, "turns_without_memory": _state["turns_without_memory"],
-                     "goal_adjust": adjust, "focus": _clip(new_task, 300) or None, "forced_end": bool(forced),
-                     "commit": result.get("commit", "no"), "secs": round(time.monotonic() - t0, 1)})
-        _git_apply(cp, result)
-        with _lock:
-            _state["recent"].append(f"turn {state.turns_used}: {decision} — {_clip(reason, 200)}")
-            if decision == "steer" and not had_tools:
-                # A stall (steered with no tool calls) counts toward the loop guard. A steer after real
-                # tool calls is a productive pivot between leads, not a loop — reset the counter.
-                _state["consecutive_steers"] += 1
-            else:
-                _state["consecutive_steers"] = 0
-            if decision == "steer":
-                _state["total_steers"] += 1   # absolute backstop (MAX_STEERS_PER_GOAL) counts every steer
-
-        plan_notes = []
-        if decision in ("continue", "steer"):
-            if new_task and (focus is None or new_task.lower() != focus["task"].lower()):
-                _save_focus({"goal_key": goal_key, "task": new_task, "check": new_check, "adjust": adjust,
-                             "turns": 0, "set_at": time.strftime("%Y-%m-%d %H:%M")})
-                _say(f"🎯 Supervisor focus for next turn ({adjust} plan change): {_clip(new_task, 300)}")
-            elif focus is not None:
-                _save_focus({**focus, "turns": focus.get("turns", 0) + 1,
-                             **({"check": new_check} if new_check else {})})
-            if proposed_goal_md and _document_subphase(proposed_goal_md):
-                plan_notes.append("documented a sub-phase in goal.md")
-            if proposed_subgoal and _add_worker_subgoal(mgr, proposed_subgoal):
-                plan_notes.append("added a subgoal to the worker goal (appears in its next continuation prompt)")
-        if plan_notes:
-            _say("📝 Supervisor updated the plan: " + "; ".join(plan_notes))
-            _log(base | {"plan_update": plan_notes, "goal_md": _clip(proposed_goal_md, 300),
-                         "subgoal": _clip(proposed_subgoal, 300)})
-            if decision == "steer":
-                message = message + "\n\n[Supervisor plan update: " + "; ".join(plan_notes) + "]"
-
+    # Forced end (deterministic): the agent ignored the in-turn nudges, so the next turn's message names the
+    # call as ruled out whatever the review decided; an escalation pauses the goal anyway.
+    if forced and decision in ("continue", "steer"):
+        ban = (f"Your last turn was ended because you kept re-running {forced['tool']}({forced['args']}) after "
+               f"{forced['nudges']} nudges told you to stop. That call is ruled out: do NOT run it again, "
+               "or a variant that only reformats it. Its result is already in your context; use it, then take a "
+               "different approach or the next step of the plan.")
         if decision == "continue":
-            _say(f"✓ Supervisor: on track — {_clip(reason, 300)}")
-        elif decision == "steer":
-            if _steer(cli, message):
-                _say(f"↪ Supervisor steering: {_clip(message, 400)}")
+            decision, message = "steer", ban
+            reason = f"{reason} | turn force-ended on a repeated call"
         else:
-            _escalate(cli, mgr, override or reason or "supervisor asked for user input", message or reason)
-            if focus_stuck:
-                _save_focus({**focus, "turns": 0})   # /goal resume starts a fresh count, not an instant re-escalation
-            if memory_only_after_escalation and _steer(cli, _memory_order(result.get("memory", ""), only=True)
-                                                       + "\nAlso add the open question under 'Questions for the user'."):
-                _say("   Queued one MEMORY.md-only turn so the state is recorded before you answer.")
+            message = ban + "\n\nThen: " + message
 
-    return on_post_llm_call
+    # MEMORY.md enforcement (deterministic): a working turn that left MEMORY.md untouched always gets an
+    # explicit update order; ignoring it MEMORY_NUDGE_LIMIT times in a row escalates.
+    memory_only_after_escalation = False
+    if mem_changed is False and had_tools:
+        if _state["turns_without_memory"] > MEMORY_NUDGE_LIMIT and decision != "escalate":
+            override, decision = "guardrail: agent ignored repeated MEMORY.md update orders", "escalate"
+            message = (f"MEMORY.md has not been updated for {_state['turns_without_memory']} working turns "
+                       f"despite supervisor orders. Last reply (tail):\n> {_clip(assistant_response, 800)}")
+        elif decision == "continue":
+            decision, message = "steer", _memory_order(result.get("memory", ""))
+            reason = f"{reason} | MEMORY.md not updated this turn"
+            _memory_due_set("MEMORY.md was not updated last turn")
+        elif decision == "steer":
+            message = _memory_order(result.get("memory", "")) + "\n\nThen: " + message
+            _memory_due_set("MEMORY.md was not updated last turn")
+        else:
+            memory_only_after_escalation = True
+
+    # Supervisor may propose documenting a new sub-phase (goal_md) and extending the worker's goal
+    # (subgoal). A milestone/goal SCOPE change stays the user's call -> escalate, never auto-apply.
+    proposed_goal_md = result.get("goal_md", "").strip()
+    proposed_subgoal = result.get("subgoal", "").strip()
+    if (proposed_goal_md or proposed_subgoal) and _scope_change(proposed_goal_md + "\n" + proposed_subgoal):
+        if decision != "escalate":
+            override, decision = "guardrail: milestone/goal scope change needs the user", "escalate"
+            message = ("The supervisor proposed a change to the milestone/goal scope, which is yours to decide:\n"
+                       f"> goal.md: {_clip(proposed_goal_md, 500)}\n> worker goal: {_clip(proposed_subgoal, 500)}")
+        proposed_goal_md = proposed_subgoal = ""   # never auto-apply a scope change
+
+    # Next-turn focus: the supervisor keeps the overall goal and hands the agent one scoped task per turn. Same
+    # guardrails as a steer: a focus that needs a user-reserved decision or changes the goal scope escalates.
+    new_task, new_check = result.get("focus", "").strip(), result.get("focus_check", "").strip()
+    adjust = result.get("goal_adjust", "none")
+    if new_task and decision != "escalate":
+        why = _reserved_hit(new_task) or ("changing milestone or goal scope" if _scope_change(new_task) else None)
+        if why:
+            override, decision = f"guardrail: focus touches {why}", "escalate"
+            message = (f"The supervisor wanted the next turn's task to be:\n> {new_task}\n\n"
+                       f"but this touches a decision reserved for you ({why}). Reason: {reason}")
+    # A focus kept past FOCUS_MAX_TURNS is flagged to the supervisor in its review prompt; one kept for
+    # FOCUS_ESCALATE_TURNS escalates. The judge sees one turn and keeps saying continue while the agent repeats it.
+    stuck_turns = focus.get("turns", 0) + 1 if focus is not None else 0
+    focus_stuck = (decision != "escalate" and stuck_turns >= FOCUS_ESCALATE_TURNS
+                   and (not new_task or new_task.lower() == focus["task"].lower()))
+    if focus_stuck:
+        override, decision = f"guardrail: one turn focus ran {stuck_turns} turns without being replaced", "escalate"
+        message = (f"The supervisor has kept the same turn focus for {stuck_turns} turns:\n> "
+                   f"{_clip(focus['task'], 500)}\n\nThe agent is probably repeating it. Last review: {reason}")
+    if decision == "escalate":
+        new_task = ""
+
+    if time.monotonic() - t0 > ACT_DEADLINE:
+        _fail_open(mgr, base, "acted too late (fail-open)", proposed=decision)
+        return
+    if not result.get("_parse_failed"):
+        _state["consecutive_failopen"] = 0   # a finished review: the focus is being managed again
+
+    _log(base | {"decision": decision, "reason": reason, "message": message, "override": override,
+                 "parse_failed": result.get("_parse_failed", False), "exit": result.get("_exit"),
+                 "memory_changed": mem_changed, "turns_without_memory": _state["turns_without_memory"],
+                 "goal_adjust": adjust, "focus": _clip(new_task, 300) or None, "forced_end": bool(forced),
+                 "commit": result.get("commit", "no"), "secs": round(time.monotonic() - t0, 1)})
+    _git_apply(cp, result)
+    with _lock:
+        _state["recent"].append(f"turn {state.turns_used}: {decision} — {_clip(reason, 200)}")
+        if decision == "steer" and not had_tools:
+            # A stall (steered with no tool calls) counts toward the loop guard. A steer after real
+            # tool calls is a productive pivot between leads, not a loop — reset the counter.
+            _state["consecutive_steers"] += 1
+        else:
+            _state["consecutive_steers"] = 0
+        if decision == "steer":
+            _state["total_steers"] += 1   # absolute backstop (MAX_STEERS_PER_GOAL) counts every steer
+
+    plan_notes = []
+    if decision in ("continue", "steer"):
+        if new_task and (focus is None or new_task.lower() != focus["task"].lower()):
+            _save_focus(goal_key, {"task": new_task, "check": new_check, "adjust": adjust,
+                         "turns": 0, "set_at": time.strftime("%Y-%m-%d %H:%M")})
+            _say(f"🎯 Supervisor focus for next turn ({adjust} plan change): {_clip(new_task, 300)}")
+        elif focus is not None:
+            _save_focus(goal_key, {**focus, "turns": focus.get("turns", 0) + 1,
+                         **({"check": new_check} if new_check else {})})
+        if proposed_goal_md and _document_subphase(proposed_goal_md):
+            plan_notes.append("documented a sub-phase in goal.md")
+        if proposed_subgoal and _add_worker_subgoal(mgr, proposed_subgoal):
+            plan_notes.append("added a subgoal to the worker goal (appears in its next continuation prompt)")
+    if plan_notes:
+        _say("📝 Supervisor updated the plan: " + "; ".join(plan_notes))
+        _log(base | {"plan_update": plan_notes, "goal_md": _clip(proposed_goal_md, 300),
+                     "subgoal": _clip(proposed_subgoal, 300)})
+        if decision == "steer":
+            message = message + "\n\n[Supervisor plan update: " + "; ".join(plan_notes) + "]"
+
+    if decision == "continue":
+        _say(f"✓ Supervisor: on track — {_clip(reason, 300)}")
+    elif decision == "steer":
+        if _steer(state.goal, message):
+            _say(f"↪ Supervisor steering: {_clip(message, 400)}")
+    else:
+        _escalate(mgr, override or reason or "supervisor asked for user input", message or reason)
+        if focus_stuck:
+            _save_focus(goal_key, {**focus, "turns": 0})   # /goal resume starts a fresh count, not an instant re-escalation
+        if memory_only_after_escalation:   # the goal is paused, so no turn runs until you answer
+            _steer(state.goal, _memory_order(result.get("memory", "")))
 
 
-def _make_command():
-    def handle(raw_args: str = ""):
-        arg = (raw_args or "").strip().lower()
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        if arg == "off":
-            DISABLED_FLAG.touch()
-            return "Goal supervisor OFF (the stock goal judge still runs)."
-        if arg == "on":
-            DISABLED_FLAG.unlink(missing_ok=True)
-            return "Goal supervisor ON."
-        status = "OFF" if DISABLED_FLAG.exists() else "ON"
-        recent = "\n".join(_state["recent"][-5:]) or "(no reviews yet this session)"
-        return (f"Goal supervisor: {status} (profile '{SUPERVISOR_PROFILE}', timeout {SUPERVISOR_TIMEOUT}s)\n"
-                f"Steers: {_state['consecutive_steers']} consecutive, {_state['total_steers']} this goal\n"
-                f"Working turns without a MEMORY.md update: {_state['turns_without_memory']}\n"
-                f"Reviews failed open in a row: {_state['consecutive_failopen']} (escalates at {MAX_CONSECUTIVE_FAILOPEN})\n"
-                f"Thinking sessions: clean turns skipped in a row: {_state['skipped_in_row']} "
-                f"(routine review after {THINKING_REVIEW_EVERY})\n"
-                f"Git: {'on' if GIT_ENABLED else 'off (GOAL_SUPERVISOR_GIT=0)'}: snapshot every turn, commit on "
-                f"the review's say or at {GIT_FORCE_TURNS} turns / {GIT_FORCE_LINES} lines; push for review "
-                f"{'on' if _project_config().get('push') is True else 'off'} in this project\n"
-                f"Turn focus: {_clip(_state['focus']['task'], 300) + ' (turns: ' + str(_state['focus'].get('turns', 0)) + ')' if _state.get('focus') else '(none)'}\n"
-                f"{recent}\nLog: {LOG_FILE}\nEscalations: {ESCALATIONS_FILE}\nUsage: /supervisor [on|off|status]")
-    return handle
+def _command(raw_args: str = ""):
+    arg = (raw_args or "").strip().lower()
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    if arg == "off":
+        DISABLED_FLAG.touch()
+        return "Goal supervisor OFF (the stock goal judge still runs)."
+    if arg == "on":
+        DISABLED_FLAG.unlink(missing_ok=True)
+        return "Goal supervisor ON."
+    _enter()
+    focus = _current_focus(_state["goal_key"])
+    status = "OFF" if DISABLED_FLAG.exists() else "ON"
+    recent = "\n".join(_state["recent"][-5:]) or "(no reviews yet this session)"
+    return (f"Goal supervisor: {status} (profile '{SUPERVISOR_PROFILE}', timeout {SUPERVISOR_TIMEOUT}s)\n"
+            f"Steers: {_state['consecutive_steers']} consecutive, {_state['total_steers']} this goal\n"
+            f"Working turns without a MEMORY.md update: {_state['turns_without_memory']}\n"
+            f"Reviews failed open in a row: {_state['consecutive_failopen']} (escalates at {MAX_CONSECUTIVE_FAILOPEN})\n"
+            f"Thinking sessions: clean turns skipped in a row: {_state['skipped_in_row']} "
+            f"(routine review after {THINKING_REVIEW_EVERY})\n"
+            f"Git: {'on' if GIT_ENABLED else 'off (GOAL_SUPERVISOR_GIT=0)'}: snapshot every turn, commit on "
+            f"the review's say or at {GIT_FORCE_TURNS} turns / {GIT_FORCE_LINES} lines; push for review "
+            f"{'on' if _project_config().get('push') is True else 'off'} in this project\n"
+            f"Turn focus: {_clip(focus['task'], 300) + ' (turns: ' + str(focus.get('turns', 0)) + ')' if focus else '(none)'}\n"
+            f"{recent}\nLog: {LOG_FILE}\nEscalations: {ESCALATIONS_FILE}\nUsage: /supervisor [on|off|status]")
 
 
 def register(ctx):
-    ctx.register_hook("pre_llm_call", _make_turn_start(ctx))
-    ctx.register_hook("pre_tool_call", _make_pre_tool_call(ctx))
-    ctx.register_hook("post_tool_call", lambda **kw: _on_post_tool_call(ctx=ctx, **kw))
-    ctx.register_hook("post_llm_call", _make_hook(ctx))
-    ctx.register_command("supervisor", _make_command(),
+    global _ctx
+    _ctx = ctx
+    ctx.register_hook("pre_llm_call", _on_pre_llm_call)
+    ctx.register_hook("pre_tool_call", _on_pre_tool_call)
+    ctx.register_hook("post_tool_call", _on_post_tool_call)
+    ctx.register_hook("post_llm_call", _on_post_llm_call)
+    ctx.register_command("supervisor", _command,
                          description="Goal supervisor: show status, or turn it on/off", args_hint="[on|off|status]")

@@ -1,46 +1,46 @@
-Hermes Agent v2026.9.24: run the /goal judge on the session's live model.
+Hermes Agent v1.0.8: run the /goal judge on the session's live model.
 
-The CLI and TUI goal loops call the judge after the turn, outside the context
-where turn_context.set_runtime_main() records the live -m / /model runtime, so
-auxiliary.goal_judge (provider set, no model) resolved model.default from
-config.yaml. On the single-slot router every verdict loaded that preset,
-evicting the worker's model and its prompt cache. judge_runtime_scope() binds
-the agent's runtime around the judge call. The gateway path already carries the
-context and is untouched.
+The gateway calls the judge after the turn, outside the context where the
+turn's runtime is recorded, so auxiliary.goal_judge (provider set, no model)
+resolved model.default from config.yaml. On the single-slot router every
+verdict then loads that preset, evicting the worker's model and its prompt
+cache. judge_runtime_scope() binds the session agent's runtime (-m, /model or
+a profile's preset) around the judge call in both gateway goal loops. Test in
+tests/gateway/test_goal_judge_live_model.py.
 
 Applied by ../install.sh (git apply in ~/.hermes/hermes-agent).
 
-diff --git a/hermes_cli/cli_loops_mixin.py b/hermes_cli/cli_loops_mixin.py
-index 9916b12..0dbf899 100644
---- a/hermes_cli/cli_loops_mixin.py
-+++ b/hermes_cli/cli_loops_mixin.py
-@@ -700,8 +700,10 @@ class CLILoopsMixin:
-             _active_deleg = count_active_delegations(getattr(self.agent, "session_id", None))
-         except Exception:
-             _bg_procs = None
--        decision = mgr.evaluate_after_turn(
--            last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
-+        from hermes_cli.goals import judge_runtime_scope
-+        with judge_runtime_scope(getattr(self, "agent", None)):   # judge on the live -m preset, not model.default
-+            decision = mgr.evaluate_after_turn(
-+                last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
-         _print_decision_message(decision)
-         if decision.get("should_continue"):
-             prompt = decision.get("continuation_prompt")
-diff --git a/hermes_cli/goals.py b/hermes_cli/goals.py
-index 500096e..d8b2f72 100644
---- a/hermes_cli/goals.py
-+++ b/hermes_cli/goals.py
-@@ -852,6 +852,29 @@ def _render_background_block(background_processes: Optional[List[Dict[str, Any]]
-     return JUDGE_BACKGROUND_BLOCK_TEMPLATE.format(background_lines="\n".join(lines))
+diff --git a/gateway/run_goals.py b/gateway/run_goals.py
+index 32af07a5..d5687c94 100644
+--- a/gateway/run_goals.py
++++ b/gateway/run_goals.py
+@@ -391,8 +391,11 @@ class GatewayGoalsMixin:
+         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
+         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
+         # without which aux credential resolution fails under multiplexing.
++        from gateway.session_viewer_automation import _session_agent, judge_runtime_scope
++        route = self._session_key_for_source(source) if source is not None else None
++
+         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
+-            with mgr.unless_replaced():
++            with judge_runtime_scope(_session_agent(self, route)), mgr.unless_replaced():
+                 result = mgr.evaluate_after_turn(
+                     final_response or "", user_initiated=bool(user_message), user_message=user_message,
+                 )
+diff --git a/gateway/session_viewer_automation.py b/gateway/session_viewer_automation.py
+index 6f3f0ec8..bfe6b091 100644
+--- a/gateway/session_viewer_automation.py
++++ b/gateway/session_viewer_automation.py
+@@ -53,6 +53,35 @@ def _max_turns(runner):
+     return DEFAULT_MAX_TURNS
  
  
-+def judge_runtime_scope(agent: Any):
++def judge_runtime_scope(agent):
 +    """Context manager binding *agent*'s live main runtime for the goal judge's auxiliary call.
 +
-+    The judge runs after the turn, outside the agent thread whose set_runtime_main binding is
-+    context-local, so without this it resolves model.default from config.yaml rather than the live
-+    -m / /model preset. On a single-slot llama server that swaps models on every verdict.
++    The judge runs after the turn, outside the context whose set_runtime_main binding names the live
++    -m / /model preset, so without this auxiliary.goal_judge (provider set, no model) resolves
++    model.default from config.yaml. On a single-slot llama server that swaps models on every verdict.
 +    No agent or no model: a no-op scope (config routing as before)."""
 +    import contextlib
 +
@@ -58,23 +58,55 @@ index 500096e..d8b2f72 100644
 +    return scoped_runtime_main(runtime)
 +
 +
- def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout: Optional[float]) -> str:
-     """Route through call_llm so auxiliary.goal_judge.* config (provider/model, extra_body,
-     reasoning_effort, retries) all apply. Returns the raw reply text."""
-diff --git a/tui_gateway/prompt_turn.py b/tui_gateway/prompt_turn.py
-index 32cad04..c83e0cc 100644
---- a/tui_gateway/prompt_turn.py
-+++ b/tui_gateway/prompt_turn.py
-@@ -362,8 +362,10 @@ def _goal_followup_after_turn(
-                 _active_deleg = count_active_delegations(getattr(session.get("agent"), "session_id", None))
-             except Exception:
-                 _bg_procs = None
--            decision = goal_mgr.evaluate_after_turn(
--                raw, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
-+            from hermes_cli.goals import judge_runtime_scope
-+            with judge_runtime_scope(session.get("agent")):   # judge on the live -m preset, not model.default
-+                decision = goal_mgr.evaluate_after_turn(
-+                    raw, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
-             if verdict_msg := decision.get("message") or "":
-                 _emit("status.update", sid, {"kind": "goal", "text": verdict_msg})
-             if decision.get("should_continue") and (
++def _session_agent(runner, route):
++    """The session's live or cached agent; None on a runner without an agent cache."""
++    resident = getattr(runner, "_resident_agent_for", None)
++    return resident(route) if callable(resident) and route else None
++
++
+ def _manager(runner, kind, target):
+     if kind == "goal":
+         from hermes_cli.goals import GoalManager
+@@ -167,7 +196,8 @@ async def automation(connection, ref, params):
+     def run():
+         from gateway.run import _profile_runtime_scope
+         from gateway.session_commands import _session_workspace
+-        with _profile_runtime_scope(home), _session_workspace(runner, live.source):
++        with (_profile_runtime_scope(home), _session_workspace(runner, live.source),
++              judge_runtime_scope(_session_agent(runner, getattr(live, "route", None)))):
+             return invoke(runner, kind, target, call, args, kwargs)
+     from gateway.session_persistence import authority_persistence
+     meta = authority_persistence(authority).state_meta
+diff --git a/tests/gateway/test_goal_judge_live_model.py b/tests/gateway/test_goal_judge_live_model.py
+new file mode 100644
+index 00000000..35a409cc
+--- /dev/null
++++ b/tests/gateway/test_goal_judge_live_model.py
+@@ -0,0 +1,27 @@
++"""The /goal judge runs on the session's live model (homelab patch goal-judge-live-model.patch)."""
++from types import SimpleNamespace
++
++from agent.auxiliary_client import _runtime_main_value
++from gateway.session_viewer_automation import _session_agent, judge_runtime_scope
++
++
++def test_scope_binds_and_restores_the_agents_model():
++    agent = SimpleNamespace(provider="custom", model="live-preset", base_url="http://x/v1", api_key="k")
++    assert _runtime_main_value("model") == ""
++    with judge_runtime_scope(agent):
++        assert _runtime_main_value("model") == "live-preset"
++        assert _runtime_main_value("base_url") == "http://x/v1"
++    assert _runtime_main_value("model") == ""
++
++
++def test_no_agent_or_model_is_a_no_op():
++    for agent in (None, SimpleNamespace(provider="custom", model="")):
++        with judge_runtime_scope(agent):
++            assert _runtime_main_value("model") == ""
++
++
++def test_session_agent_tolerates_a_runner_without_a_cache():
++    assert _session_agent(SimpleNamespace(), "route") is None
++    runner = SimpleNamespace(_resident_agent_for=lambda route: f"agent:{route}")
++    assert _session_agent(runner, "r1") == "agent:r1"
++    assert _session_agent(runner, None) is None
