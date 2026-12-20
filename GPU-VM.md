@@ -602,7 +602,7 @@ History and the restore-test numbers:
   guest. The key is read from `~/.config/aider/api.env`, sourced by hand.
   Claude Code is not used against these models: its per-turn prompt is too
   heavy for a 27B model on this card ([`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#claude-code-wrapper-retired-2026-10-14)).
-- **Agent: Hermes Agent** (v2026.9.24, `~/.local/bin/hermes`), against
+- **Agent: Hermes Agent** (v1.0.8, `~/.local/bin/hermes`), against
   `qwen4-35b-agent` with thinking on at effort `high` by default
   (`llm-autoswitch` makes room for it). Named profiles carry the other
   setups (*Profiles* below), and any preset still works with `-m`, e.g.
@@ -611,21 +611,70 @@ History and the restore-test numbers:
   tool and keeps memory and full session history in `~/.hermes`. Runs as `dev`
   on the dev VM, where `~/.hermes` is a separate 20 GiB disk
   (`sas-vm:vm-101-disk-0` on `sas-pool`, ext4 labelled `hermes`, `nofail` in
-  `/etc/fstab`), mounted at exactly that path because the venv holds absolute
-  paths ([`SAS-STORAGE.md`](SAS-STORAGE.md)). **`scripts/llm/hermes/` is the
+  `/etc/fstab`), mounted at exactly that path because its Python environment
+  holds absolute paths ([`SAS-STORAGE.md`](SAS-STORAGE.md)). **`scripts/llm/hermes/` is the
   whole setup**: `config.yaml`, `SOUL.md`, the humanizer skill, `patches/`
   (local fixes to the release's source), and `install.sh`, which installs the
   pinned release, applies the patches and copies the rest into `~/.hermes/` on
   any Linux machine on the LAN (re-run with `--config-only` after editing any
-  of them). It replaces each profile's `config.yaml` but keeps its
-  `command_allowlist`, the commands approved with "always" on that machine.
+  of them). It replaces each profile's `config.yaml` but keeps what Hermes
+  set there for that machine alone: `command_allowlist` (the commands
+  approved with "always"), `webapp` and `gateway.service_install_choice`.
   A patch that fails to apply stops `install.sh`, so check them
-  when the pinned version changes. The config:
+  when the pinned version changes.
+
+  **One gateway process per machine runs every session**, for every profile.
+  `hermes` in a terminal is a client of it and starts one if none is running;
+  it exits after ten idle minutes. `hermes gateway install` makes it a login
+  service, which only remote clients need. Two things follow: `install.sh`
+  refuses to replace the release while any Hermes process runs (`hermes
+  gateway stop` after closing the sessions), and the gateway starts each MCP
+  server once per profile that has it, used or not (~210 MB a profile for REA
+  and the Ghidra bridge).
+
+  **The phone app reaches the PC's gateway over Tailscale SSH.** Hermes
+  Mobile's *SSH & Mosh* mode logs in to `lambo@100.110.151.109` (the PC's
+  tailnet address) and tunnels to the gateway's Webapp on
+  `127.0.0.1:9120`. On loopback the Webapp has no sign-in gate, so the app's
+  session-token field stays empty: the tailnet's SSH rule
+  ([`tailscale/policy.hujson`](tailscale/policy.hujson), check mode, own
+  devices only) is the only lock, and no port is open beyond the tailnet. The
+  password the app asks for is ignored, since Tailscale SSH authenticates the
+  device. The PC runs the gateway as a login service with the Webapp on, both
+  set once per machine:
+
+  ```bash
+  hermes webapp --host 127.0.0.1 --port 9120 --no-open
+  ```
+  ```bash
+  hermes gateway install --start-now --start-on-login
+  ```
+
+  Push notifications would need the `hermes-mobile-app-connector` plugin and
+  Nous's push relay; the plugin stays out (*The config* below), so the app
+  has none.
+
+  | Command | Healthy |
+  |---|---|
+  | `systemctl --user is-active hermes-gateway` | `active` |
+  | `hermes webapp --status` | `Serving at http://127.0.0.1:9120` |
+  | `curl -s 127.0.0.1:9120/api/status` | `"auth_required":false`, `"bound_host":"127.0.0.1"`; any other `bound_host` turns the sign-in gate on and the app is refused without a token |
+
+  > ⚠️ **`HERMES_DASHBOARD_SESSION_TOKEN=file:…` naming a missing file stops
+  > the Webapp**, and `hermes gateway restart` then does not return. Leave
+  > the variable unset: the loopback Webapp needs none.
+
+  > ⚠️ **`lazy: true` on an MCP server does nothing here.** It should start the
+  > server on first use, but v1.0.8 records a zero lifetime for the tool list
+  > of a server that declares none, treats it as expired and starts the server
+  > anyway.
+
+  The config:
   - every side task (compression, session search, `/goal`'s judge) on
     whichever preset the session runs: each names the provider but no model,
     so it follows `-m` and `/model`, since a second model would evict the
-    first. The CLI and TUI run `/goal`'s judge outside the turn that records
-    the live model, so stock v2026.9.24 sends it to `model.default`;
+    first. The gateway runs `/goal`'s judge outside the turn that records
+    the live model, so stock Hermes sends it to `model.default`;
     [`goal-judge-live-model.patch`](scripts/llm/hermes/patches/goal-judge-live-model.patch)
     hands it the session's runtime. Check: on a `/goal` run with a
     non-default preset, `~/.hermes/logs/agent.log` shows
@@ -663,11 +712,12 @@ History and the restore-test numbers:
     Tool-output pruning with no model call is off
     (`proactive_prune_tokens: 0`): it rewrites old tool results, so
     llama-server reads the whole history again, ~17 min at ~380k on
-    `uncensored-4-agent`. On the 65,536 presets the 64,000 minimum makes the
+    `uncensored-4-agent`. Writing the next summary in the background ahead
+    of the threshold is off too (`prepare_ahead: false`), since it would hold
+    the single slot and displace the session's cache. On the 65,536 presets the 64,000 minimum makes the
     trigger 55,705 (85%);
   - the API key from `LLAMA_API_KEY` in `~/.hermes/.env` (`key_env`), which
-    `install.sh` copies from `~/.config/llama/api-key`; not `key_cmd`, which
-    breaks `/model` (⚠️ below);
+    `install.sh` copies from `~/.config/llama/api-key`;
   - non-thinking sampling sent per request in `extra_body`, overriding the
     thinking-mode defaults in `models.ini`;
   - a second provider, `llama-think`: the same server, presets and windows
@@ -737,14 +787,15 @@ History and the restore-test numbers:
   - the notices that close a failed turn ("Your request was not
     processed…") stay out of requests
     ([`failed-turn-notice-off-wire.patch`](scripts/llm/hermes/patches/failed-turn-notice-off-wire.patch)).
-    Stock v2026.9.24 sends them to the model as its own replies, and after a
+    Stock Hermes sends them to the model as its own replies, and after a
     run of failed `/goal` continuations it starts every continuation with
-    the notice. Check: once a turn has failed, the replies to later
+    the notice. The cost: a failed prompt and the next one reach the model
+    as one user message. Check: once a turn has failed, the replies to later
     `[Continuing toward your standing goal]` prompts don't start with it;
   - a queued background-process notification previews as its title in the
     session dock
     ([`dock-notification-preview.patch`](scripts/llm/hermes/patches/dock-notification-preview.patch)).
-    Stock v2026.9.24 calls `display_text` as an attribute there, so the dock
+    Stock Hermes reads `display_text` as an attribute there, so the dock
     shows `<bound method …>`;
   - `verify_on_stop: false`: its nudges withheld replies and injected
     "[response interrupted]" markers mid-run;
@@ -756,7 +807,18 @@ History and the restore-test numbers:
     task uses `reasoning_effort: none`;
   - a dangerous-command prompt waits for an answer (`approvals.timeout:
     31536000`, a year, the most Hermes accepts) instead of denying after
-    300 s, so a `/goal` run stays parked on it;
+    300 s, so a `/goal` run stays parked on it. A `clarify` question waits
+    an hour (`agent.clarify_timeout`; Hermes' default is 90 s);
+  - language-server diagnostics after edits on (`lsp.enabled`, off in
+    Hermes' defaults);
+  - the catalog plugins Hermes installs by default (a Gemini provider, two
+    chat platforms, the phone app's connector) left out, through
+    `_default_plugins_installed`. That marker takes effect only once
+    `install.sh` has written `config.yaml`, and the installer runs before it,
+    so a first install over an older config still adds all four to every
+    profile, with the Gemini provider enabled. Remove them afterwards in each
+    profile: `hermes -p dense plugins remove qqbot` and so on, or without
+    `-p` for the default profile;
   - `AGENTS.md` and the other instruction files write-protected
     (`security.protected_instruction_files`);
   - standing rules to push back on impossible asks, ask when a term is
@@ -864,7 +926,7 @@ History and the restore-test numbers:
   [`goal-supervisor.yaml`](scripts/llm/hermes/goal-supervisor.yaml), and
   creates a `supervisor` profile (no alias, no bundled skills) with its own
   [`SOUL.md`](scripts/llm/hermes/supervisor/SOUL.md). After each `/goal`
-  turn in the classic CLI, the plugin sends the turn record (tool calls, final
+  turn the plugin, which runs inside the gateway, sends the turn record (tool calls, final
   reply, `MEMORY.md`, `goal.md`) as one tool-free request on the session's
   live preset, since a second model would evict the first. The request goes
   through Hermes' `auxiliary.goal_judge` routing, like the goal judge, with
@@ -895,13 +957,14 @@ History and the restore-test numbers:
   escalate, because the judge sees one turn at a time and keeps saying
   `continue` while the agent repeats the task. A focus that touches a
   reserved topic or the goal's scope escalates instead; `/supervisor status`
-  and `~/.hermes/goal-supervisor/focus.json` show the current one.
+  shows the current one, and `~/.hermes/goal-supervisor/focus.json` holds one
+  per goal.
 
   **Thinking sessions get a review only when a turn shows trouble.** When the
   live agent sends `enable_thinking: true` (`--provider llama-think`; the
   plugin reads the agent's request settings, not the provider name), a turn
   is reviewed only if a tool call failed or timed out, a guard blocked a call,
-  the turn was interrupted, it made no tool calls, MEMORY.md wasn't updated,
+  the plugin ended the turn, it made no tool calls, MEMORY.md wasn't updated,
   or the reply's tail asks something or claims the goal done or blocked.
   After four clean turns in a row the fifth is reviewed anyway. A clean turn
   logs `"decision": "skipped"` and clears the focus, so the worker follows
@@ -922,23 +985,24 @@ History and the restore-test numbers:
   command re-sent more than six times with only its numbers changed (an
   address or line-range sweep). It blocks a call that carries Hermes'
   `⟪HERMES-CONTEXT-COMPRESSION` marker, copied from an earlier call Hermes
-  shortened, cuts whole reads of files over 24 KB to 200-line windows, and
-  never interrupts a REA call in flight. A turn that keeps re-sending a
-  blocked call is interrupted with an order whose next call must be a patch
-  to `MEMORY.md`, then a different approach; the goal keeps running. The
+  shortened, and cuts whole reads of files over 24 KB to 200-line windows. A
+  turn that keeps re-sending a blocked call gets an order as a user message
+  after the current tool calls finish (nothing running is stopped): patch
+  `MEMORY.md` next, then take a different approach. The
   call stays blocked in later turns until a file other than `MEMORY.md` is
-  edited, and the third interrupt in a row for the same call ends the turn
+  edited, and the third order in a row for the same call ends the turn
   the way Hermes ends one out of iterations (a tool-free summary), so the
   review steers away from it. A tool call
-  that hits Hermes' 420 s tool deadline is interrupted the same way, with the
-  plugin's call on it: a long-running process run in the foreground (a game
+  that hits Hermes' 420 s tool deadline brings the same kind of order, with
+  the plugin's call on it: a long-running process run in the foreground (a game
   client, GUI app, server or log follower, matched on each command's own
   program) is told to go in `terminal(background=true)` and be observed with
   separate calls; anything else may be hanging and is to be diagnosed, not
   re-run. Either way the agent records the lesson in `MEMORY.md` first.
   A `MEMORY.md` checkpoint comes due after 40 tool calls without a change to
-  it, after an interrupt, or after a turn that left it untouched; while it is
-  due, every tool but a patch to `MEMORY.md`/`goal.md`, `todo` and three
+  it, after an order about a blocked call, or after a turn that left it
+  untouched; while it is
+  due, every tool but a patch to `MEMORY.md`/`goal.md`, `todo_list` and three
   reads of those files is blocked. The block lifts for the turn after five
   ignored orders, the review orders it again, and repeatedly ignored orders
   escalate. An error, a timeout
@@ -947,8 +1011,12 @@ History and the restore-test numbers:
   otherwise repeat that focus with nobody replacing it. A project can add its own reserved topics in
   `goal-supervisor.json` and standing decisions in `goal-supervisor.md`,
   both beside `goal.md`. The plugin reaches into Hermes internals
-  (`cli._pending_input`, the goal manager), so check it after any Hermes
-  upgrade. In a session, `/supervisor off|on|status` switches it; its log is
+  (`GoalManager.evaluate_after_turn`, the agent's `steer` and iteration
+  budget), so run [`test_goal_supervisor.py`](scripts/llm/hermes/plugins/test_goal_supervisor.py)
+  against a new release before adopting it: copy it into the release's
+  `tests/gateway/` and run it there with `GOAL_SUPERVISOR_PLUGIN` set to the
+  plugin's directory. It drives two sessions through a real gateway and a
+  mock model. In a session, `/supervisor off|on|status` switches it; its log is
   `~/.hermes/goal-supervisor/log.jsonl`.
 
   **Git: a snapshot every turn, a commit when the review says so.** When the
@@ -1028,13 +1096,6 @@ History and the restore-test numbers:
   > never-decrypt rule is an instruction to the model, not a control. A
   > secret that does land there is in `sas-pool/vm`'s snapshots for six months.
 
-  > ⚠️ **`key_cmd` breaks `/model` in v2026.9.24.** Hermes hands the
-  > command's token source, not the token, to the switch path: the switch
-  > reports "could not reach this custom endpoint's model listing" (its probe
-  > sends the object as the Bearer and gets `401`), and the next message
-  > fails with `'CommandTokenSource' object has no attribute 'strip'`.
-  > `hermes -m` at startup is unaffected. `key_env` passes a plain string.
-
   > ⚠️ **The `/model` picker lists presets from a cache**,
   > `~/.hermes/provider_models_cache.json`, so a renamed preset shows its old
   > name until that file's `custom:http://192.168.50.107:8080/v1#…` entry is
@@ -1055,7 +1116,7 @@ History and the restore-test numbers:
 
   | Command | Healthy |
   |---|---|
-  | `hermes doctor` | `auxiliary task routing resolves: … custom@192.168.50.107`, `Config version up to date (v46)`; only the npm warnings left |
+  | `hermes doctor` | `auxiliary task routing resolves: … custom@192.168.50.107`, `Config version up to date (v60)` |
   | `sudo llm-mode uncensored-4` on `llm`, then `hermes chat -q "Reply with just OK"`, then on `llm`: `curl -H "Authorization: Bearer …" localhost:8080/slots?model=uncensored-4-agent` | `temperature` 0.7, `top_p` 0.8, `top_k` 20, `presence_penalty` 1.5, `n_ctx` 540672 |
   | `hermes -m heretic-3.8 chat -q "Reply with just OK"`, then the same `curl` with `?model=heretic-3.8` | the same sampling, `n_ctx` 65536 |
   | `grep "API call" ~/.hermes/logs/agent.log` after that session | `model=heretic-3.8`, never `uncensored-4-agent` |

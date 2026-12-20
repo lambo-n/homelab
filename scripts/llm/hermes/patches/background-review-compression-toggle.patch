@@ -1,4 +1,4 @@
-Hermes Agent v2026.9.24: auxiliary.background_review.compression_enabled.
+Hermes Agent v1.0.8: auxiliary.background_review.compression_enabled.
 
 The background review's fork re-enables context compression once it has
 detached from the parent session. Setting this key to false keeps compression
@@ -8,10 +8,10 @@ config.yaml keeps the background review itself off, so the key isn't set.
 Applied by ../install.sh (git apply in ~/.hermes/hermes-agent).
 
 diff --git a/agent/background_review.py b/agent/background_review.py
-index f346767..c760b1f 100644
+index e22745f4..181d398a 100644
 --- a/agent/background_review.py
 +++ b/agent/background_review.py
-@@ -863,14 +863,19 @@ def _warn_ignored_reasoning_effort(agent: Any, task_cfg: Optional[Dict[str, Any]
+@@ -974,14 +974,19 @@ def _warn_ignored_reasoning_effort(agent: Any, task_cfg: Optional[dict[str, Any]
      logger.warning("%s", message)
  
  
@@ -34,7 +34,7 @@ index f346767..c760b1f 100644
      bind = getattr(getattr(review_agent, "context_compressor", None), "bind_session_state", None)
      detached = False
      if callable(bind):
-@@ -889,8 +894,8 @@ def _detach_fork_compression(review_agent: Any) -> None:
+@@ -1000,8 +1005,8 @@ def _detach_fork_compression(review_agent: Any) -> None:
                  exc_info=True,
              )
      review_agent.compression_in_place = True
@@ -45,7 +45,7 @@ index f346767..c760b1f 100644
          review_agent._review_defer_compaction_before_first_response = True
  
  
-@@ -1028,7 +1033,7 @@ def build_cache_parity_fork(
+@@ -1164,7 +1169,7 @@ def build_cache_parity_fork(
          # rotation the review's usage was attributed to a different conversation than its parent.
          review_agent._cached_conversation_root = agent._conversation_root_id()
          _inherit_parent_tool_surface(review_agent, agent)

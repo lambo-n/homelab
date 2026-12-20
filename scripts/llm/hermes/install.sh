@@ -33,13 +33,20 @@
 #            default profile gets the plugin (plugins/goal-supervisor) and
 #            goal-supervisor.yaml, which enables it
 # Each keeps its own memory, sessions and skills. A run replaces config.yaml
-# except command_allowlist, the commands approved with "always" in that
-# profile on this machine.
+# except what Hermes set for this machine: command_allowlist (the commands
+# approved with "always" in that profile), webapp and
+# gateway.service_install_choice (see kept_local).
 #
 # patches/*.patch are local fixes to the pinned release's source, applied to
 # $HERMES_HOME/hermes-agent on every run (--config-only too, since a reinstall
 # replaces the source). One already applied is skipped; one that fails to
-# apply stops the script, so re-check them when VERSION changes.
+# apply stops the script, so re-check them when COMMIT changes. A checkout on
+# any other commit is refused before anything is written.
+#
+# Sessions run inside one gateway process per machine, from this checkout, so
+# the installer refuses to replace it while any Hermes process is running.
+# --no-gateway-service: the CLI starts the gateway when it needs one; run
+# `hermes gateway install` for one that starts at login (remote clients).
 #
 # REA's paths, each overridable from the environment: the rea script
 # (`command -v rea`, else ~/.npm-global/bin/rea), GHIDRA_INSTALL_DIR
@@ -52,10 +59,12 @@
 # printing it, so re-run it after changing the key.
 set -euo pipefail
 
-VERSION=v2026.9.24
+# v1.0.8. The installer takes a commit on a branch, not a tag.
+COMMIT=a6a705983d77be85fa50121eb5f7768f4f6c321d
 HERE=$(cd "$(dirname "$0")" && pwd)
 HERMES_HOME=${HERMES_HOME:-$HOME/.hermes}
-HERMES=$HOME/.local/bin/hermes
+CHECKOUT=$HERMES_HOME/hermes-agent
+HERMES=$CHECKOUT/.hermes/bin/hermes
 KEY=$HOME/.config/llama/api-key
 # Runs Roblox Studio's bundled StudioMCP.exe --stdio in Vinegar's Wine prefix
 # (the same wrapper Claude Code uses). Per machine, not in git.
@@ -70,52 +79,71 @@ REA_JAVA_HOME=${REA_JAVA_HOME:-/usr/lib/jvm/java-25-openjdk}
 JADX_JAR=${REA_JADX_MCP_JAR:-$HERMES_HOME/cache/jadx-headless-mcp-0.8.0-all.jar}
 
 if [[ ${1:-} != --config-only ]]; then
-  # The tag's own installer, not the site's: that one serves main.
-  url=https://raw.githubusercontent.com/NousResearch/hermes-agent/$VERSION/scripts/install.sh
+  if running=$(pgrep -u "$UID" -af "$CHECKOUT"); then
+    echo "Hermes is running; close its sessions and run 'hermes gateway stop' first:" >&2
+    cut -c1-150 <<<"$running" >&2
+    exit 1
+  fi
+  # That commit's own installer, not the site's: that one serves main.
+  url=https://raw.githubusercontent.com/NousResearch/hermes-agent/$COMMIT/scripts/install.sh
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   curl -fsSL "$url" -o "$tmp/install.sh"
-  # It asks for sudo for ripgrep and build headers even when present; with no
-  # answer it carries on.
-  bash "$tmp/install.sh" --branch "$VERSION" --skip-setup --skip-browser \
-    --skip-computer-use --non-interactive </dev/null
+  # It stashes the patches below (hermes-install-autostash-*) before it moves
+  # the checkout.
+  bash "$tmp/install.sh" --branch main --commit "$COMMIT" --skip-browser \
+    --skip-computer-use --no-gateway-service --non-interactive </dev/null
 fi
+
+if [[ $(git -C "$CHECKOUT" rev-parse HEAD) != "$COMMIT" ]]; then
+  echo "$CHECKOUT is not at $COMMIT; run this without --config-only" >&2
+  exit 1
+fi
+# Hermes keeps its Python environment outside the checkout; facts.json names it.
+PY=$(sed -n 's/.*"environment": "\(.*\)".*/\1/p' "$HERMES_HOME"/installs/*/facts.json | head -n 1)/bin/python
+"$PY" -I -c 'import ruamel.yaml'
 
 for patch in "$HERE"/patches/*.patch; do
   [[ -e $patch ]] || continue
-  if git -C "$HERMES_HOME/hermes-agent" apply -R --check "$patch" 2>/dev/null; then
+  if git -C "$CHECKOUT" apply -R --check "$patch" 2>/dev/null; then
     echo "$(basename "$patch") already applied"
   else
-    git -C "$HERMES_HOME/hermes-agent" apply "$patch"
-    echo "$(basename "$patch") applied to $HERMES_HOME/hermes-agent"
+    git -C "$CHECKOUT" apply "$patch"
+    echo "$(basename "$patch") applied to $CHECKOUT"
   fi
 done
 
-# A profile's command_allowlist as a YAML overlay; nothing when it has none.
-# Hermes writes "always" approvals there, so they exist only in the live file.
-kept_approvals() {
+# The settings Hermes writes for this machine alone, as a YAML overlay;
+# nothing when the profile has none: command_allowlist (commands approved with
+# "always"), webapp (`hermes webapp` turns it on, for the phone app over SSH)
+# and gateway.service_install_choice (`hermes gateway install`).
+kept_local() {
   [[ -f $1 ]] || return 0
-  "$HERMES_HOME/hermes-agent/venv/bin/python" -I - "$1" <<'PY'
+  "$PY" -I - "$1" <<'PY'
 import sys
 from ruamel.yaml import YAML
 
 yaml = YAML(typ="safe")
 with open(sys.argv[1]) as f:
-    allow = (yaml.load(f) or {}).get("command_allowlist")
-if allow:
-    yaml.dump({"command_allowlist": allow}, sys.stdout)
+    live = yaml.load(f) or {}
+kept = {k: live[k] for k in ("command_allowlist", "webapp") if live.get(k)}
+choice = (live.get("gateway") or {}).get("service_install_choice")
+if choice:
+    kept["gateway"] = {"service_install_choice": choice}
+if kept:
+    yaml.dump(kept, sys.stdout)
 PY
 }
 
 # config.yaml, SOUL.md (or the one given) and the humanizer skill into one
-# profile's home, keeping the profile's own command approvals.
+# profile's home, keeping the profile's own machine-local settings.
 install_profile() {
-  local home=$1 soul=${2:-$HERE/SOUL.md} approvals
+  local home=$1 soul=${2:-$HERE/SOUL.md} kept
   install -d -m 700 "$home"
-  approvals=$(kept_approvals "$home/config.yaml")
+  kept=$(kept_local "$home/config.yaml")
   install -m 600 "$HERE/config.yaml" "$home/config.yaml"
-  if [[ -n $approvals ]]; then
-    merge_overlay "$home/config.yaml" <(printf '%s\n' "$approvals")
+  if [[ -n $kept ]]; then
+    merge_overlay "$home/config.yaml" <(printf '%s\n' "$kept")
   fi
   install -m 644 "$soul" "$home/SOUL.md"
   # Replaces Hermes' bundled humanizer, which has the session's own model do
@@ -127,12 +155,12 @@ install_profile() {
 
 # An overlay merged into a profile's config.yaml: dicts merge, lists gain the
 # items they lack. Each further PATH=VALUE then sets one dotted path (a
-# number indexes a list). Hermes' own venv has ruamel.yaml, which keeps
-# config.yaml's comments.
+# number indexes a list). Hermes' own environment has ruamel.yaml, which
+# keeps config.yaml's comments.
 merge_overlay() {
   local config=$1 overlay=$2
   shift 2
-  "$HERMES_HOME/hermes-agent/venv/bin/python" -I - "$config" "$overlay" "$@" <<'PY'
+  "$PY" -I - "$config" "$overlay" "$@" <<'PY'
 import sys
 from ruamel.yaml import YAML
 

@@ -1,4 +1,4 @@
-Hermes Agent v2026.9.24: refuse and then halt an identical tool call that
+Hermes Agent v1.0.8: refuse and then halt an identical tool call that
 keeps returning the same result.
 
 Stock Hermes only notices a successful call repeated with identical arguments
@@ -14,10 +14,10 @@ tests/agent/test_stall_guards.py.
 Applied by ../install.sh (git apply in ~/.hermes/hermes-agent).
 
 diff --git a/agent/tool_guardrails.py b/agent/tool_guardrails.py
-index c6dd1f3..c0ec68b 100644
+index bcf09888..71306ece 100644
 --- a/agent/tool_guardrails.py
 +++ b/agent/tool_guardrails.py
-@@ -36,6 +36,9 @@ STALL_GUARD_REPEATABLE_TOOLS = frozenset({"process_manage"})
+@@ -39,6 +39,9 @@ STALL_GUARD_REPEATABLE_TOOLS = frozenset({"process_manage"})
  _STALL_GUARD_REPEATABLE_SUFFIXES = ("_get_result", "_poll")  # generated / MCP poller conventions
  # Nth consecutive identical (tool, args, result) call that fires the notice; 3 tolerates one double-check.
  STALL_GUARD_IDENTICAL_CALL_THRESHOLD = 3
@@ -27,79 +27,120 @@ index c6dd1f3..c0ec68b 100644
  # Repeating multi-call cycles (A,B,A,B,... with identical args AND results) defeat the
  # consecutive streak above — every alternation resets it, so a model replaying the same
  # 2–4 call batch each iteration ran to the budget unflagged (port of can1357/oh-my-pi#10521,
-@@ -262,6 +265,10 @@ _DECISION_MESSAGES: dict[str, str] = {
-         "{tool_name} returned the same result {count} times. Use the result already provided "
-         "or change the query instead of repeating it unchanged."
+@@ -294,6 +297,18 @@ _DECISION_MESSAGES: dict[str, str] = {
+         "This is the {ordinal} consecutive identical call to {tool_name}: you have now made it {count} "
+         "times in a row with identical arguments and it returned the same result each time. " + _STEER_CHANGE_COURSE
      ),
 +    "identical_call_streak_refuse": (
 +        "Refused {tool_name}: this exact call already returned the same result {count} times in a row. "
 +        "It was NOT executed. Do not repeat it — change arguments, inspect a different file, or use a different tool."
 +    ),
-     "identical_call_streak_halt": (
-         "Stopped {tool_name}: the same call with identical arguments returned the same result "
-         "{count} times in a row. Stop repeating it unchanged; use the result already provided or change strategy."
-@@ -368,6 +375,24 @@ class ToolCallGuardrailController:
-         record = self._no_progress.get(signature) if self._is_idempotent(tool_name) else None
++    "identical_call_streak_halt": (
++        "Stopped {tool_name}: the same call with identical arguments returned the same result "
++        "{count} times in a row. Stop repeating it unchanged; use the result already provided or change strategy."
++    ),
++    "identical_cycle_halt": (
++        "Stopped {tool_name}: the same cycle of {period} tool calls repeated {count} times with identical "
++        "arguments and results. Stop repeating it unchanged; use the results already provided or change strategy."
++    ),
+     "identical_cycle_steer": (
+         "You have now repeated the same cycle of {period} tool calls (ending with {tool_name}) {count} "
+         "times with identical arguments and identical results. " + _STEER_CHANGE_COURSE
+@@ -419,6 +434,18 @@ class ToolCallGuardrailController:
          if record is not None and record[1] >= self.config.no_progress_block_after:
-             return self._decide("block", "idempotent_no_progress_block", tool_name, record[1], signature)
+             self._no_progress[signature] = (record[0], record[1] + 1)
+             return self._steer("idempotent_no_progress_steer", tool_name, record[1] + 1, signature)
 +        if (
 +            exact_count == 0
 +            and not is_stall_guard_repeatable(tool_name)
 +            and self._identical_streak_sig == signature
 +            and self._identical_streak_count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD
 +        ):
-+            next_count = self._identical_streak_count + 1
-+            if next_count < self.config.no_progress_block_after:
-+                self._identical_streak_count = next_count
-+                return self._decide(
-+                    "refuse",
-+                    "identical_call_streak_refuse",
-+                    tool_name,
-+                    next_count - 1,
-+                    signature,
-+                )
-+            self._identical_streak_count = next_count
-+            return self._decide("halt", "identical_call_streak_halt", tool_name, next_count, signature)
-         return allow
++            # Refused, counted, and at the configured limit the turn ends: a local model that ignores
++            # the notice and the refusals replays the call until the iteration budget is gone.
++            self._identical_streak_count = next_count = self._identical_streak_count + 1
++            if self._halts_at(next_count):
++                return self._decide("halt", "identical_call_streak_halt", tool_name, next_count, signature)
++            return self._steer("identical_call_streak_refuse", tool_name, next_count - 1, signature)
+         # Loop caps apply regardless of hard_stop_enabled.
+         return self._check_loop_cap(tool_name, args, signature) or allow
  
-     def after_call(
-@@ -462,9 +487,14 @@ class ToolCallGuardrailController:
-         if not is_stall_guard_repeatable(tool_name) and count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
-             notice = _IDENTICAL_CALL_NOTICE.format(ordinal=_ordinal(count), tool_name=tool_name)
-             # The no-progress BLOCK in before_call only covers idempotent_tools; this streak
--            # is tool-agnostic, so with hard stops on, halt at the same threshold (a model
--            # replaying a successful `terminal` call otherwise runs to the budget).
--            if self.config.hard_stop_enabled and count >= self.config.no_progress_block_after and self._halt_decision is None:
-+            # is tool-agnostic, so with hard stops on, halt at no_progress_block_after (or at the
-+            # runaway backstop even when hard_stop_enabled is false so a 27B model cannot spin 50x).
-+            halt_at = (
-+                self.config.no_progress_block_after
-+                if self.config.hard_stop_enabled
-+                else (STALL_GUARD_RUNAWAY_HALT_THRESHOLD if self.config.warnings_enabled else None)
-+            )
-+            if halt_at is not None and count >= halt_at and self._halt_decision is None:
-                 self._decide("halt", "identical_call_streak_halt", tool_name, count, signature)
+@@ -562,6 +589,8 @@ class ToolCallGuardrailController:
+             # legitimate waiting); every further repeat carries the steer with its rising count.
+             if count >= self.config.no_progress_block_after:
+                 steer = self._steer("identical_call_streak_steer", tool_name, count, signature, ordinal=_ordinal(count))
++            if self._halts_at(count):
++                self._decide("halt", "identical_call_streak_halt", tool_name, count, signature)
  
          # Batch-cycle detection (oh-my-pi#10521): a repeating multi-call cycle resets the
-@@ -478,7 +508,12 @@ class ToolCallGuardrailController:
-             if cycle is not None:
-                 period, laps = cycle
-                 notice = _IDENTICAL_CYCLE_NOTICE.format(count=laps, period=period, tool_name=tool_name)
--                if self.config.hard_stop_enabled and laps >= self.config.no_progress_block_after and self._halt_decision is None:
-+                halt_at = (
-+                    self.config.no_progress_block_after
-+                    if self.config.hard_stop_enabled
-+                    else (STALL_GUARD_RUNAWAY_HALT_THRESHOLD if self.config.warnings_enabled else None)
-+                )
-+                if halt_at is not None and laps >= halt_at and self._halt_decision is None:
-                     self._decide("halt", "identical_cycle_halt", tool_name, laps, signature, period=period)
+         # consecutive streak on every alternation, so check the call history for a period-p lap.
+@@ -576,6 +605,8 @@ class ToolCallGuardrailController:
+                 notice, kind = _IDENTICAL_CYCLE_NOTICE.format(count=laps, period=period, tool_name=tool_name), "identical_cycle"
+                 if laps >= self.config.no_progress_block_after:
+                     steer = self._steer("identical_cycle_steer", tool_name, laps, signature, period=period)
++                if self._halts_at(laps):
++                    self._decide("halt", "identical_cycle_halt", tool_name, laps, signature, period=period)
  
-         stub = None
+         # Successful replay (streak kept by after_call, which runs first): the fresh result IS the
+         # duplicated effect, not progress. The refusing steer itself lives in before_call.
+@@ -591,6 +622,15 @@ class ToolCallGuardrailController:
+             notice = toolguard_note(steer)  # the steer supersedes the advisory notice it escalates
+         return IdenticalCallObservation(notice=notice, stub=stub, kind=kind, steer=steer)
+ 
++    def _halts_at(self, count: int) -> bool:
++        """Whether a streak or cycle of ``count`` ends the turn: the configured limit with hard stops on,
++        else the runaway backstop (none with warnings off). The first halt of a turn stands."""
++        if self._halt_decision is not None:
++            return False
++        if self.config.hard_stop_enabled:
++            return count >= self.config.no_progress_block_after
++        return self.config.warnings_enabled and count >= STALL_GUARD_RUNAWAY_HALT_THRESHOLD
++
+     def _detect_identical_cycle(self) -> tuple[int, int] | None:
+         """Detect a repeating identical-call cycle ending at the latest observed call.
+ 
 diff --git a/tests/agent/test_stall_guards.py b/tests/agent/test_stall_guards.py
-index c4b9f54..e2547d4 100644
+index 34c58439..6a40e647 100644
 --- a/tests/agent/test_stall_guards.py
 +++ b/tests/agent/test_stall_guards.py
-@@ -485,3 +485,129 @@ def test_promoted_reasoning_detector_ignores_thai_stated_answers():
+@@ -107,13 +107,14 @@ def test_resets_per_turn():
+     assert _observe_n(c, 1)[-1] is not None
+ 
+ 
+-def test_never_blocks_execution():
+-    # The guard is observational only: before_call still allows the call even
+-    # after the notice fires repeatedly.
++def test_repeat_after_the_notice_is_refused_without_stopping_the_turn():
++    # homelab patch (stock Hermes only notices): with hard stops off the repeat is refused, below
++    # the runaway backstop, and different arguments still run.
+     c = ToolCallGuardrailController()
+     _observe_n(c, 6)
+     decision = c.before_call("web_search", {"query": "x"})
+-    assert decision.allows_execution
++    assert decision.action == "steer" and not decision.allows_execution and not decision.should_halt
++    assert c.before_call("web_search", {"query": "y"}).allows_execution
+ 
+ 
+ # ── result-append integration (AIAgent._append_guardrail_observation) ─────
+@@ -386,7 +387,7 @@ def test_ignores_conversational_future_offers():
+ def test_repeating_two_call_cycle_fires_notice_and_then_steers():
+     """An A,B,A,B,... cycle of identical (args, result) pairs defeats the
+     consecutive streak (every alternation resets it) but must still be caught:
+-    notice at the threshold-th lap, steer (never a halt, #96247) at no_progress_block_after laps."""
++    notice at the threshold-th lap, steer and (homelab patch, hard stops on) halt at no_progress_block_after laps."""
+     from agent.tool_guardrails import ToolCallGuardrailConfig
+ 
+     c = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+@@ -408,7 +409,7 @@ def test_repeating_two_call_cycle_fires_notice_and_then_steers():
+     # Notice on the last call of the threshold-th lap (period 2 × threshold 3).
+     assert first_notice_call == 2 * STALL_GUARD_IDENTICAL_CALL_THRESHOLD
+     assert steer is not None and steer.code == "identical_cycle_steer" and not steer.should_halt
+-    assert c.halt_decision is None
++    assert c.halt_decision is not None and c.halt_decision.code == "identical_cycle_halt"
+ 
+ 
+ def test_cycle_guard_stays_silent_for_progressing_and_poller_cycles():
+@@ -487,3 +488,127 @@ def test_promoted_reasoning_detector_ignores_thai_stated_answers():
          "พรุ่งนี้จะฝนตกทั่วประเทศ",  # "tomorrow it will rain" — not a first-person action verb
      ):
          assert not promoted_reasoning_announces_action(text), text
@@ -190,7 +231,7 @@ index c4b9f54..e2547d4 100644
 +    # Calls 4 and 5 are refused without executing or halting the turn
 +    for _ in range(2):
 +        d = ctrl.before_call("terminal", args)
-+        assert d.action == "refuse"
++        assert d.action == "steer"
 +        assert d.code == "identical_call_streak_refuse"
 +        assert d.allows_execution is False
 +        assert d.should_halt is False
@@ -220,12 +261,10 @@ index c4b9f54..e2547d4 100644
 +        ctrl.after_call("terminal", args_a, "same", failed=False)
 +        ctrl.observe_call("terminal", args_a, "same", tool_call_id=f"a{idx}", failed=False)
 +
-+    assert ctrl.before_call("terminal", args_a).action == "refuse"
++    assert ctrl.before_call("terminal", args_a).action == "steer"
 +    # Model pivots to a different command -> allowed and resets streak
 +    assert ctrl.before_call("terminal", args_b).action == "allow"
 +    ctrl.after_call("terminal", args_b, "other", failed=False)
 +    ctrl.observe_call("terminal", args_b, "other", tool_call_id="b1", failed=False)
 +    assert ctrl.halt_decision is None
 +    assert ctrl.before_call("terminal", args_a).action == "allow"
-+
-+
