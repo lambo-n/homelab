@@ -71,3 +71,25 @@ removed with `hermes plugins remove`; the marker keeps them out on later runs.
 | `hermes mcp test` | rea 274 tools, mk 16, ghidra-mcp 8, roblox-studio 47 (16 selected); Studio and Ghidra were not open, so no tool was called |
 
 The dev VM stays on v2026.9.24 for now.
+
+## 2026-12-20 — the phone app
+
+Hermes Mobile offers a gateway address (an HTTPS URL, e.g. through
+`tailscale serve`, with Nous Portal OAuth, a session token or a password) or
+SSH. SSH was chosen: Tailscale SSH was already on for the PC, so it needs no
+new account, no sign-in provider and no listener beyond loopback. Push
+notifications, which need Nous's relay, were given up for that.
+
+The app asks for a gateway session token after the SSH settings. A token file
+was provisioned first; it failed to be written, and the gateway refused to
+start its Webapp with `HERMES_DASHBOARD_SESSION_TOKEN` naming a missing file.
+The app's own note settled it: an empty token is for a gateway without
+sign-in, which a loopback-only Webapp is. The variable was removed, the
+Webapp turned on at `127.0.0.1:9120`, and the gateway installed as a login
+service, since the app's SSH mode expects one already running.
+
+`install.sh` replaced `config.yaml` whole, which would have turned the
+Webapp off again on the next run, so it now keeps `webapp` and
+`gateway.service_install_choice` beside `command_allowlist`. A
+`--config-only` run and a gateway restart kept both; the phone connected
+with an empty token.

@@ -33,8 +33,9 @@
 #            default profile gets the plugin (plugins/goal-supervisor) and
 #            goal-supervisor.yaml, which enables it
 # Each keeps its own memory, sessions and skills. A run replaces config.yaml
-# except command_allowlist, the commands approved with "always" in that
-# profile on this machine.
+# except what Hermes set for this machine: command_allowlist (the commands
+# approved with "always" in that profile), webapp and
+# gateway.service_install_choice (see kept_local).
 #
 # patches/*.patch are local fixes to the pinned release's source, applied to
 # $HERMES_HOME/hermes-agent on every run (--config-only too, since a reinstall
@@ -112,9 +113,11 @@ for patch in "$HERE"/patches/*.patch; do
   fi
 done
 
-# A profile's command_allowlist as a YAML overlay; nothing when it has none.
-# Hermes writes "always" approvals there, so they exist only in the live file.
-kept_approvals() {
+# The settings Hermes writes for this machine alone, as a YAML overlay;
+# nothing when the profile has none: command_allowlist (commands approved with
+# "always"), webapp (`hermes webapp` turns it on, for the phone app over SSH)
+# and gateway.service_install_choice (`hermes gateway install`).
+kept_local() {
   [[ -f $1 ]] || return 0
   "$PY" -I - "$1" <<'PY'
 import sys
@@ -122,21 +125,25 @@ from ruamel.yaml import YAML
 
 yaml = YAML(typ="safe")
 with open(sys.argv[1]) as f:
-    allow = (yaml.load(f) or {}).get("command_allowlist")
-if allow:
-    yaml.dump({"command_allowlist": allow}, sys.stdout)
+    live = yaml.load(f) or {}
+kept = {k: live[k] for k in ("command_allowlist", "webapp") if live.get(k)}
+choice = (live.get("gateway") or {}).get("service_install_choice")
+if choice:
+    kept["gateway"] = {"service_install_choice": choice}
+if kept:
+    yaml.dump(kept, sys.stdout)
 PY
 }
 
 # config.yaml, SOUL.md (or the one given) and the humanizer skill into one
-# profile's home, keeping the profile's own command approvals.
+# profile's home, keeping the profile's own machine-local settings.
 install_profile() {
-  local home=$1 soul=${2:-$HERE/SOUL.md} approvals
+  local home=$1 soul=${2:-$HERE/SOUL.md} kept
   install -d -m 700 "$home"
-  approvals=$(kept_approvals "$home/config.yaml")
+  kept=$(kept_local "$home/config.yaml")
   install -m 600 "$HERE/config.yaml" "$home/config.yaml"
-  if [[ -n $approvals ]]; then
-    merge_overlay "$home/config.yaml" <(printf '%s\n' "$approvals")
+  if [[ -n $kept ]]; then
+    merge_overlay "$home/config.yaml" <(printf '%s\n' "$kept")
   fi
   install -m 644 "$soul" "$home/SOUL.md"
   # Replaces Hermes' bundled humanizer, which has the session's own model do

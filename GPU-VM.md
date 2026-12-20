@@ -615,8 +615,9 @@ History and the restore-test numbers:
   (local fixes to the release's source), and `install.sh`, which installs the
   pinned release, applies the patches and copies the rest into `~/.hermes/` on
   any Linux machine on the LAN (re-run with `--config-only` after editing any
-  of them). It replaces each profile's `config.yaml` but keeps its
-  `command_allowlist`, the commands approved with "always" on that machine.
+  of them). It replaces each profile's `config.yaml` but keeps what Hermes
+  set there for that machine alone: `command_allowlist` (the commands
+  approved with "always"), `webapp` and `gateway.service_install_choice`.
   A patch that fails to apply stops `install.sh`, so check them
   when the pinned version changes.
 
@@ -628,6 +629,38 @@ History and the restore-test numbers:
   gateway stop` after closing the sessions), and the gateway starts each MCP
   server once per profile that has it, used or not (~210 MB a profile for REA
   and the Ghidra bridge).
+
+  **The phone app reaches the PC's gateway over Tailscale SSH.** Hermes
+  Mobile's *SSH & Mosh* mode logs in to `lambo@100.110.151.109` (the PC's
+  tailnet address) and tunnels to the gateway's Webapp on
+  `127.0.0.1:9120`. On loopback the Webapp has no sign-in gate, so the app's
+  session-token field stays empty: the tailnet's SSH rule
+  ([`tailscale/policy.hujson`](tailscale/policy.hujson), check mode, own
+  devices only) is the only lock, and no port is open beyond the tailnet. The
+  password the app asks for is ignored, since Tailscale SSH authenticates the
+  device. The PC runs the gateway as a login service with the Webapp on, both
+  set once per machine:
+
+  ```bash
+  hermes webapp --host 127.0.0.1 --port 9120 --no-open
+  ```
+  ```bash
+  hermes gateway install --start-now --start-on-login
+  ```
+
+  Push notifications would need the `hermes-mobile-app-connector` plugin and
+  Nous's push relay; the plugin stays out (*The config* below), so the app
+  has none.
+
+  | Command | Healthy |
+  |---|---|
+  | `systemctl --user is-active hermes-gateway` | `active` |
+  | `hermes webapp --status` | `Serving at http://127.0.0.1:9120` |
+  | `curl -s 127.0.0.1:9120/api/status` | `"auth_required":false`, `"bound_host":"127.0.0.1"`; any other `bound_host` turns the sign-in gate on and the app is refused without a token |
+
+  > ⚠️ **`HERMES_DASHBOARD_SESSION_TOKEN=file:…` naming a missing file stops
+  > the Webapp**, and `hermes gateway restart` then does not return. Leave
+  > the variable unset: the loopback Webapp needs none.
 
   > ⚠️ **`lazy: true` on an MCP server does nothing here.** It should start the
   > server on first use, but v1.0.8 records a zero lifetime for the tool list
