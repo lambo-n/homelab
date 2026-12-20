@@ -34,7 +34,7 @@ opentofu = "1.13.12"
 # from this VM; uv is the installer mise's pipx backend uses when present.
 uv = "0.13.17"
 
-"pipx:esphome" = "2026.12.0"
+"pipx:esphome" = "2026.12.1"
 
 # PVE host-config layer (GITOPS.md "Scope: Flux manages the cluster, not the
 # hypervisor"). Runs from this VM by hand against .101 -- deliberately NOT
