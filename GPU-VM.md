@@ -500,23 +500,25 @@ The split, beside `fast` and whisper:
 |---|---:|
 | `fast` + whisper, after use | 5,945 |
 | humanizer, 8,192 context, f16 KV | 13,145 |
-| `qwen4-35b-humanizer`: 23,230 fixed − 13,094 of experts in host RAM + 15.8 KiB × 114,688 | ~11,900 |
-| staging for experts copied up for prompt batches (estimate) | ~600 |
-| free | ~1,100 |
+| `qwen4-35b-humanizer`, 114,688 context, with staging for experts copied up for prompt batches | ~12,000 |
+| peak, all four in use (measured) | 31,094 |
+| free | ~1,560 |
 
 `n-cpu-moe = 27` keeps the routed experts of layers 0–26 in host RAM
 (464 MiB a layer for 0–15, 498 for 16–23, 562 for 24–39; layer 40 is the MTP
 head, not loaded). Prompt batches copy the experts they use up to the card;
 decoding runs those layers' experts on the CPU, so the preset decodes slower
-than `qwen4-35b`. Its job (save the draft, run `humanize`, report the paths)
-is short, so the speed matters little. The figures are the measured parts
-added up, not a measurement of the pair. History, the options weighed and
-the per-layer sizes: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#humanizer-beside-qwen-4-2026-12-14).
+than `qwen4-35b`: 19–29 tok/s on the `ultra-quiet` profile, ~7 while the
+humanizer is generating too. Its job (save the draft, run `humanize`, report
+the paths) is short, so the speed matters little. Moving one more layer onto
+the card costs 562 MiB and would leave ~1 GB free; on
+`UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY` raise `n-cpu-moe` by one.
+History, the options weighed and the per-layer sizes: [`archive/GPU-VM-BUILD.md`](archive/GPU-VM-BUILD.md#humanizer-beside-qwen-4-2026-12-14).
 
 | Check | Healthy |
 |---|---|
 | `llm -m qwen4-35b-humanizer "Reply with just OK"`, then `sudo llm-mode status` | `OK`; `humanizer: active` |
-| `llm_gpu_vram_used_bytes` after a `humanize` run | at most ~33.1 GB (~1 GB free) |
+| `llm_gpu_vram_used_bytes` after a `humanize` run | ~32.6 GB (~1.6 GB free) |
 | `llm -m qwen4-35b "Reply with just OK"`, then `journalctl -u llm-autoswitch -n 2` | `OK`; `qwen4-35b loaded: stopping llama-humanizer` |
 
 Install (on the guest, from a copy of `scripts/llm/`), then `models.ini`

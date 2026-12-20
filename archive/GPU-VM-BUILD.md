@@ -2654,6 +2654,23 @@ because experts in host RAM are copied up to the card for prompt batches
 which would have left ~0.5 GB at 26. Not yet loaded together: the card was
 busy, so the pair was committed unmeasured, with a one-off install runbook.
 
+### Installed and measured (2026-12-20)
+
+On the 100 W `ultra-quiet` profile, with `fast`, whisper, the humanizer and
+`qwen4-35b-humanizer` all used at least once:
+
+| Measured | Result |
+|---|---|
+| Cold load of the pair to the first reply | 19 s |
+| VRAM peak: 14.5k-token driver prompt, then a 765-word `humanize` beside a 300-word driver reply | 32,604,508,160 bytes (31,094 MiB) |
+| Driver prompt reading, ~14k tokens | 199–296 tok/s |
+| Driver decoding | 19–29 tok/s; 4.2 on the 19-token first reply after loading; 7.0 (426 tokens) while the humanizer was generating |
+| Humanizer decoding, 765-word draft | 15.1 tok/s; 8.6 with the driver generating too |
+| `hermes -p humanizer` on a one-line draft, three versions | 1 m 32 s, 71 s of it reading Hermes' prompt; nothing evicted |
+
+`n-cpu-moe` stayed at 27: ~1,560 MiB free is under the ~1.7 GB set
+beforehand as the point to move a layer back onto the card.
+
 ## Checklist
 
 - [x] A1 preflight read and recorded (2026-09-16) — except the GPU's own IOMMU group, still to read before A4
