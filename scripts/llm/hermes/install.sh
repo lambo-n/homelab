@@ -32,7 +32,9 @@
 #            (the profile itself runs only as the plugin's fallback). The
 #            default profile gets the plugin (plugins/goal-supervisor) and
 #            goal-supervisor.yaml, which enables it
-# Each keeps its own memory, sessions and skills.
+# Each keeps its own memory, sessions and skills. A run replaces config.yaml
+# except command_allowlist, the commands approved with "always" in that
+# profile on this machine.
 #
 # patches/*.patch are local fixes to the pinned release's source, applied to
 # $HERMES_HOME/hermes-agent on every run (--config-only too, since a reinstall
@@ -89,12 +91,32 @@ for patch in "$HERE"/patches/*.patch; do
   fi
 done
 
+# A profile's command_allowlist as a YAML overlay; nothing when it has none.
+# Hermes writes "always" approvals there, so they exist only in the live file.
+kept_approvals() {
+  [[ -f $1 ]] || return 0
+  "$HERMES_HOME/hermes-agent/venv/bin/python" -I - "$1" <<'PY'
+import sys
+from ruamel.yaml import YAML
+
+yaml = YAML(typ="safe")
+with open(sys.argv[1]) as f:
+    allow = (yaml.load(f) or {}).get("command_allowlist")
+if allow:
+    yaml.dump({"command_allowlist": allow}, sys.stdout)
+PY
+}
+
 # config.yaml, SOUL.md (or the one given) and the humanizer skill into one
-# profile's home.
+# profile's home, keeping the profile's own command approvals.
 install_profile() {
-  local home=$1 soul=${2:-$HERE/SOUL.md}
+  local home=$1 soul=${2:-$HERE/SOUL.md} approvals
   install -d -m 700 "$home"
+  approvals=$(kept_approvals "$home/config.yaml")
   install -m 600 "$HERE/config.yaml" "$home/config.yaml"
+  if [[ -n $approvals ]]; then
+    merge_overlay "$home/config.yaml" <(printf '%s\n' "$approvals")
+  fi
   install -m 644 "$soul" "$home/SOUL.md"
   # Replaces Hermes' bundled humanizer, which has the session's own model do
   # the rewriting. Hermes' skill sync leaves a changed skill alone.

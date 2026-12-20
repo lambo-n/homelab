@@ -615,7 +615,9 @@ History and the restore-test numbers:
   (local fixes to the release's source), and `install.sh`, which installs the
   pinned release, applies the patches and copies the rest into `~/.hermes/` on
   any Linux machine on the LAN (re-run with `--config-only` after editing any
-  of them). A patch that fails to apply stops `install.sh`, so check them
+  of them). It replaces each profile's `config.yaml` but keeps its
+  `command_allowlist`, the commands approved with "always" on that machine.
+  A patch that fails to apply stops `install.sh`, so check them
   when the pinned version changes. The config:
   - every side task (compression, session search, `/goal`'s judge) on
     whichever preset the session runs: each names the provider but no model,
