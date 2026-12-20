@@ -8,6 +8,8 @@
 #   qwen4-35b-agent          llm-mode agent-4: stop fast and whisper
 #   uncensored-4-agent       llm-mode uncensored-4: stop fast and whisper
 #   any other preset         llm-mode normal: start fast (whisper with it)
+# and, on its own: llama-humanizer runs while qwen4-35b-humanizer is loading
+# or loaded, and is stopped whenever it isn't (no other preset leaves room).
 # A new solo preset needs its own branch below, or it gets fast started
 # beside it (runbooks/ADD-LOCAL-MODEL.md, step 4).
 # A solo preset loaded beside fast holds its weights but dies with
@@ -30,6 +32,18 @@ while sleep 1; do
   busy=$(curl -fsS -m 3 -H @<(hdr) "$U/models" 2>/dev/null \
     | jq -r '.data[] | select(.status.value=="loading" or .status.value=="loaded") | .id') \
     || continue
+  # The humanizer fits only beside qwen4-35b-humanizer, so it follows that
+  # preset: stopped the moment the router evicts it for another, inside the
+  # ~20 s before a new preset's first request needs the memory.
+  if grep -qx qwen4-35b-humanizer <<<"$busy"; then
+    if ! active llama-humanizer; then
+      echo "qwen4-35b-humanizer requested: starting llama-humanizer"
+      systemctl start --no-block llama-humanizer
+    fi
+  elif active llama-humanizer; then
+    echo "$(head -n1 <<<"${busy:-no preset}") loaded: stopping llama-humanizer"
+    systemctl stop llama-humanizer
+  fi
   [ -n "$busy" ] || continue
   # The presets llm-mode's load_alone runs: nothing else on the card.
   if p=$(grep -xm1 -E 'heretic-3\.8-agent|qwen4-35b-agent|uncensored-4-agent' <<<"$busy"); then

@@ -42,10 +42,20 @@
   api_key_name: llama
   supports_tools: true
 
-# Give it only the draft: `cat draft.txt | llm -m humanizer`.
+# Drives `humanize` (Hermes' humanizer profile); loading it starts the
+# humanizer beside it. qwen4-35b is the same model, faster.
+- model_id: qwen4-35b-humanizer
+  model_name: qwen4-35b-humanizer
+  api_base: "http://127.0.0.1:8080/v1"
+  api_key_name: llama
+  supports_tools: true
+
+# Give it only the draft: `cat draft.txt | llm -m humanizer`. Served by
+# llama-humanizer on :8083, which runs only while the router holds
+# qwen4-35b-humanizer: `humanize` loads that first, this doesn't.
 - model_id: humanizer
   model_name: humanizer
-  api_base: "http://127.0.0.1:8080/v1"
+  api_base: "http://127.0.0.1:8083/v1"
   api_key_name: llama
 
 # Needs `sudo llm-mode heretic-3.8` first (stops llama-fast); otherwise the load fails.

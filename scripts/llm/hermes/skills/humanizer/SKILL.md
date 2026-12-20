@@ -22,8 +22,8 @@ it past an AI detector. For ordinary editing, don't use it.
 
 1. Get the draft into a file. If the user gave a path, use that file. If they
    pasted text, save it unchanged with `write_file` to `/tmp/humanize-draft.txt`.
-2. Run it with a long timeout. It unloads the model you run on and loads another,
-   so it takes one to five minutes:
+2. Run it with a long timeout. It takes one to five minutes, longer for a long
+   draft:
 
    ```
    humanize /tmp/humanize-draft.txt

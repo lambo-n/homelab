@@ -174,7 +174,7 @@ contrast, *is* healthy: kstatus reports it Current.
 
 ## SOPS + age
 
-**Config at a glance** — `sops` **3.13.3**, `age` **1.3.2**, both pinned in `mise.toml`.
+**Config at a glance** — `sops` **3.13.3**, `age` **1.4.0**, both pinned in `mise.toml`.
 Keypair at `~/homelab/age.key` (`chmod 600`, gitignored). Public recipient in
 `.sops.yaml`. Ten keys encrypted across the `*.sops.yaml` files; every payload is
 `ENC[…]` and all metadata stays readable.
@@ -495,9 +495,9 @@ It still skips if a snapshot is under 30 days old. To force past that, lower
 ## cert-manager
 
 > **cert-manager is now a dependency, and that voids one earlier rejection.**
-> CNPG deleted the in-tree `spec.backup.barmanObjectStore` in 1.28; this cluster
-> would run 1.30, so `plugin-barman-cloud` is the only way to back the database
-> up at all, and the plugin requires cert-manager for the operator↔plugin mTLS.
+> CNPG 1.28 and later have no in-tree `spec.backup.barmanObjectStore`, so
+> `plugin-barman-cloud` is the only way to back the database up at all, and the
+> plugin requires cert-manager for the operator↔plugin mTLS.
 > "External Secrets Operator drags in cert-manager" therefore stops being an
 > argument against ESO — that rejection now rests solely on 1Password needing a
 > subscription. Nothing else in the cluster issues certificates; ingress TLS is
@@ -753,7 +753,7 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 
 | | |
 |---|---|
-| Chart | **96.2.1** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
+| Chart | **96.5.0** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
 | Prometheus | 60s scrape, `retention: 15d`, `retentionSize: 5GiB`, ~72,000 active series, pinned to **k3s-worker1** |
 | Storage | `local-path` — TSDB 8Gi nominal, Grafana 2Gi, Alertmanager 1Gi, all on worker1 |
 | Grafana | LAN-only Traefik Ingress, no host rule (reached by node IP alone); admin password in `grafana-admin.sops.yaml`; Reloader-annotated |
@@ -923,7 +923,7 @@ state.
 | `192.168.50.101` `tcp:8006`, `tcp:445` | Proxmox UI/API, and the `[data]` Samba share ([`SAS-STORAGE.md`](SAS-STORAGE.md)) |
 | `192.168.50.33` `tcp:443` | iDRAC9 web UI and HTML5 virtual console |
 | `192.168.50.104` `tcp:80`, `tcp:8123`, `tcp:8080` | Traefik (Grafana), Home Assistant, and SearXNG for Hermes Agent's web search on a tailnet device ([*searxng*](#searxng)) |
-| `192.168.50.107` `tcp:8080`, `tcp:8082` | the LLM router, for Hermes off the LAN, and image generation (only answers in image mode); API key still required ([`GPU-VM.md`](GPU-VM.md)) |
+| `192.168.50.107` `tcp:8080`, `tcp:8082`, `tcp:8083` | the LLM router, for Hermes off the LAN, image generation (only answers in image mode) and the humanizer (only answers beside `qwen4-35b-humanizer`); API key still required ([`GPU-VM.md`](GPU-VM.md)) |
 | `autogroup:internet` | the exit node |
 
 Everything else through the route is denied: NFS, the k3s API, the LLM
@@ -972,6 +972,7 @@ fish-safe one-liners:
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8080/v1/models` | `401` |
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8081/v1/models` | `000` |
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8082/v1/models` | `401` in image mode; `000` otherwise, as `:8082` is closed outside it |
+| `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8083/v1/models` | `401` while `qwen4-35b-humanizer` is loaded; `000` otherwise, as nothing listens on `:8083` then |
 | `curl -sk -m5 -o /dev/null -w '%{http_code}' https://192.168.50.104:6443/version` | `000` |
 
 Read `000` as routing or policy and any HTTP status as reachable. A `401` or

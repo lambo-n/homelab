@@ -5,11 +5,14 @@
 # and uncensored-4 modes (the same, with qwen4-35b-agent or
 # uncensored-4-agent), music-instrument mode (fast and
 # whisper, no router: audio.cpp's music-instrument-gen takes the rest) and
-# image mode (sd-server alone: FLUX.2-dev, no other model on the card). The -3.8 modes and presets are
+# image mode (sd-server alone: FLUX.2-dev, no other model on the card).
+# llama-humanizer is no mode: llm-autoswitch runs it beside the router's
+# qwen4-35b-humanizer preset in normal mode. The -3.8 modes and presets are
 # Qwen3.8-27B, agent-4 and uncensored-4 are Qwen4-35B-A3B.
 # GPU-VM.md F5, Image generation, Music generation.
-# sd-server.service Conflicts= with fast, the router and whisper-server, so
-# starting either side stops the other; llama-fast brings whisper back.
+# sd-server.service Conflicts= with fast, the router, llama-humanizer and
+# whisper-server, so starting either side stops the other; llama-fast brings
+# whisper back.
 # Installed to /usr/local/sbin/llm-mode; run with sudo.
 set -euo pipefail
 U=http://127.0.0.1:8080
@@ -76,7 +79,7 @@ unload_others() {
 load_alone() {
   local p=$1 s i
   unload_others "$p"
-  systemctl stop llama-fast whisper-server
+  systemctl stop llama-fast whisper-server llama-humanizer
   systemctl start llama-router
   for _ in $(seq 60); do
     curl -fs -o /dev/null "$U/health" && break
@@ -115,7 +118,7 @@ load_alone() {
 case "${1:-}" in
   agent-3.8)
     unload_others qwen3.8-27b-agent
-    systemctl stop llama-fast
+    systemctl stop llama-fast llama-humanizer
     # Coming from image mode: the router and whisper were stopped by it.
     systemctl start llama-router whisper-proxy
     echo "llama-fast stopped; request model qwen3.8-27b-agent on :8080"
@@ -182,6 +185,7 @@ case "${1:-}" in
     echo "llama-fast:   $(systemctl is-active llama-fast || true)"
     echo "llama-router: $(systemctl is-active llama-router || true)"
     echo "whisper:      $(systemctl is-active whisper-server || true)"
+    echo "humanizer:    $(systemctl is-active llama-humanizer || true)"
     echo "sd-server:    $(systemctl is-active sd-server || true)"
     a() { systemctl -q is-active "$1"; }
     if a sd-server; then mode=image

@@ -6,6 +6,13 @@ fuller context lives. Nothing here is blocking day-to-day operation.
 
 ## GPU / LLM VM
 
+- [ ] **Install and measure the humanizer pair.** `llama-humanizer.service`
+      and the `qwen4-35b-humanizer` preset are in the repo, sized from
+      measured parts, but not on VM 105 or loaded together yet
+      ([`GPU-VM.md`](GPU-VM.md) → *humanizer*). Waits on a free card: the
+      steps, checks and `n-cpu-moe` tuning are in
+      [`runbooks/HUMANIZER-PAIR.md`](runbooks/HUMANIZER-PAIR.md).
+
 - [ ] **Finish and install the int64 `sd-server` build (FLUX.2 edit crash).**
       Large FLUX.2 requests crash the card (`UR_RESULT_ERROR_DEVICE_LOST`) or
       silently corrupt the image. The copy kernels in

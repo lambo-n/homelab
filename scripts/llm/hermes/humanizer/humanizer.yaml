@@ -5,19 +5,20 @@
 # through the humanizer skill; its SOUL.md says never to rewrite the text.
 
 model:
-  # Qwen 4 beside fast and whisper: `humanize` loads the humanizer preset,
-  # which evicts this one, and a solo preset would also make llm-autoswitch
-  # stop and restart fast on every run. The reply after a run reloads it.
-  default: qwen4-35b
+  # Qwen 4 sized to share the card with fast, whisper and the humanizer:
+  # loading it makes llm-autoswitch start llama-humanizer beside it, so a
+  # `humanize` run evicts nothing. Slower than qwen4-35b (27 layers' experts
+  # in host RAM), which this job doesn't notice.
+  default: qwen4-35b-humanizer
   # Thinking off: the job is a file write, one command and a short report.
   provider: llama
   # Equals the preset's ctx-size in models.ini.
-  context_length: 147456
+  context_length: 114688
 
 agent:
   # Qwen 4's template takes only "off" with thinking disabled, and the global
   # effort is "high", so this preset needs the same override as uncensored-4.
   reasoning_overrides:
-    qwen4-35b:
+    qwen4-35b-humanizer:
       enabled: true
       effort: "off"
