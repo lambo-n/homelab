@@ -672,6 +672,27 @@ History and the restore-test numbers:
   > of a server that declares none, treats it as expired and starts the server
   > anyway.
 
+  **The PC has an Agent Screen on the `heretic` profile**: a small Xfce desktop
+  on TigerVNC (`Xvnc` on a Unix socket, no TCP port) where the agent uses a
+  browser and GUI apps, watched or taken over from Hermes Desktop → *Bots* →
+  *Screen*. It is set up per machine: `install.sh` passes
+  `--skip-computer-use`, and the packages come from *Install on host* in that
+  pane or `hermes computer-use screen install`. The dock's Terminal icon runs
+  Alacritty, by `Exec=alacritty` in
+  `~/.hermes/profiles/heretic/bot-desktop/xdg/xfce4/panel/launcher-21/hermes.desktop`,
+  and `xfce4-terminal` is not installed. The agent's own shell commands don't
+  go through either terminal.
+
+  | Command | Healthy |
+  |---|---|
+  | `hermes -p heretic computer-use screen status` | `running on DISPLAY :20`; the screen stops itself when idle and starts on the next use |
+
+  > ⚠️ **A new dock has no Terminal icon without `xfce4-terminal`.** Hermes
+  > hardcodes it when it first seeds a profile's dock and skips programs that
+  > are missing. Seed the dock with the package installed, change the `Exec=`
+  > line, restart the screen, then remove the package. Hermes' screen install
+  > pulls it back in.
+
   The config:
   - every side task (compression, session search, `/goal`'s judge) on
     whichever preset the session runs: each names the provider but no model,
