@@ -53,10 +53,12 @@ Read-only library, read-write cache, the three k3s nodes only:
 printf '%s\n' '/sas-pool/data/media 192.168.50.104(ro,sync,no_subtree_check) 192.168.50.105(ro,sync,no_subtree_check) 192.168.50.106(ro,sync,no_subtree_check)' '/sas-pool/jellyfin 192.168.50.104(rw,sync,no_subtree_check) 192.168.50.105(rw,sync,no_subtree_check) 192.168.50.106(rw,sync,no_subtree_check)' > /etc/exports.d/jellyfin.exports
 ```
 ```bash
-exportfs -ra && exportfs -v | grep sas-pool
+exportfs -ra && exportfs -s | grep sas-pool
 ```
 
-Both paths should be listed, the library `ro` and the cache `rw`. The
+Six lines, one per path and node: the library `ro`, the cache `rw`. Use
+`-s`, not `-v`: `-v` wraps each entry's options onto a second line, which
+`grep` drops. The
 `host.fw` rule that lets the nodes reach `archive-pool` over NFS covers
 these too.
 
