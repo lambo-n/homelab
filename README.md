@@ -26,7 +26,7 @@ under [The stack](#the-stack).
 | **Observability** | Prometheus, Alertmanager and Grafana for the cluster, the Flux stack and VM 105 | `observability` | `:80` on any node IP (LAN only) |
 | **Transcribe** | A personal mp3-to-text tool over HTTP, calling VM 105's whisper.cpp for the owner's own schoolwork | `transcribe` | `:8000` on any node IP (LAN only) |
 | **Search** | SearXNG, a metasearch backend for a `web_search` tool the LLM presets on VM 105 call | `search` | `:8080` on any node IP (LAN only) |
-| **Jellyfin** | Media server for the owner's film and TV library on `sas-pool`, filled over the `[data]` Samba share | `media` | `:8096` on any node IP (LAN only) |
+| **Jellyfin** | Media server for the owner's film and TV library on `sas-pool`, filled over the `[data]` Samba share | `media` | `:8096` on any node IP (LAN and tailnet) |
 
 Adding one means a directory under `kubernetes/apps/`, its own `ks.yaml`, and a row
 above.
@@ -218,7 +218,7 @@ in the *Guests* table before it is set.
   | Path | What it reaches | Logged? |
   |---|---|---|
   | `ProxyJump` SSH through the gateway | a shell on a guest | yes — `/var/log/ts-ssh-records` |
-  | The subnet route, from a tailnet device running `--accept-routes` | only what [`tailscale/policy.hujson`](tailscale/policy.hujson) grants: PVE `:8006` and Samba `:445`, iDRAC `:443` on `.33`, Traefik `:80`, HA `:8123` and SearXNG `:8080` on `.104`, and the LLM router `:8080`/`:8082`/`:8083` on `.107`. Everything else is denied | no |
+  | The subnet route, from a tailnet device running `--accept-routes` | only what [`tailscale/policy.hujson`](tailscale/policy.hujson) grants: PVE `:8006` and Samba `:445`, iDRAC `:443` on `.33`, Traefik `:80`, HA `:8123`, SearXNG `:8080` and Jellyfin `:8096` on `.104`, and the LLM router `:8080`/`:8082`/`:8083` on `.107`. Everything else is denied | no |
 
   > ⚠️ **Session logs cover the SSH path only.** A routed request to a granted
   > port opens no SSH session and leaves no log. The policy limits where the
@@ -401,13 +401,13 @@ Postgres driver. Reads `postgres-cnpg-rw`. Authenticates callers with a JWT whos
 signing key is the one secret shared with Cloudflare.
 → `kubernetes/apps/sunfire/postgrest/`
 
-**cert-manager** `v1.21.4` — present **only** because the barman plugin hard-requires
+**cert-manager** `v1.22.0` — present **only** because the barman plugin hard-requires
 it for its internal mTLS. It issues nothing else; there is no `ClusterIssuer`.
 → `kubernetes/apps/cert-manager/`
 
 ### Networking
 
-**cloudflared** `2026.12.1` — an outbound-only tunnel to the Cloudflare edge. It is
+**cloudflared** `2026.12.2` — an outbound-only tunnel to the Cloudflare edge. It is
 **locally managed**: the ingress map is a ConfigMap in this repo, not a dashboard
 setting.
 → `kubernetes/apps/sunfire/cloudflared/`
@@ -418,7 +418,7 @@ klipper LoadBalancer on `:8123` directly. Any future LAN-only UI goes here rathe
 than on the tunnel.
 → ships with k3s, not managed here
 
-**OpenTofu** `1.13.11` — declares the two Cloudflare DNS records and all six
+**OpenTofu** `1.13.12` — declares the two Cloudflare DNS records and all six
 Proxmox guests. Runs **by hand from the dev VM, never from inside the cluster** —
 a reconciler that can delete the VMs it runs on is the failure mode this whole
 layer split exists to avoid.
@@ -426,7 +426,7 @@ layer split exists to avoid.
 
 ### Observability
 
-**kube-prometheus-stack** chart `96.5.0` — Prometheus `v3.17.0`, Alertmanager
+**kube-prometheus-stack** chart `96.9.1` — Prometheus `v3.17.0`, Alertmanager
 `v0.35.1`, Grafana `13.4.0`, node-exporter and kube-state-metrics. About 30
 scrape targets and 250 rules, two thirds of them alerting. Alerts fire and are visible; nothing is pushed anywhere,
 deliberately.

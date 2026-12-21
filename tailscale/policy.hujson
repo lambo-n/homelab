@@ -36,11 +36,12 @@
 		// is unreachable even from home.
 		{"src": ["autogroup:member"], "dst": ["idrac"], "ip": ["tcp:443"]},
 
-		// Traefik (Grafana, reached by IP, no host rule), Home Assistant, and
+		// Traefik (Grafana, reached by IP, no host rule), Home Assistant,
 		// SearXNG (8080), so Hermes Agent's web search works from a laptop or
-		// the home PC (GITOPS.md → searxng). One node IP is enough; klipper
-		// answers on all three.
-		{"src": ["autogroup:member"], "dst": ["k3s-control"], "ip": ["tcp:80", "tcp:8123", "tcp:8080"]},
+		// the home PC (GITOPS.md → searxng), and Jellyfin (8096), so the phone
+		// app streams away from home (GITOPS.md → jellyfin). One node IP is
+		// enough; klipper answers on all three.
+		{"src": ["autogroup:member"], "dst": ["k3s-control"], "ip": ["tcp:80", "tcp:8123", "tcp:8080", "tcp:8096"]},
 
 		// VM 105: the model router (llama-router, 8080), for Hermes and other
 		// clients off the LAN, image generation (sd-proxy, 8082, answers
