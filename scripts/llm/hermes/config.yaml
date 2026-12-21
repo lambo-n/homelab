@@ -317,6 +317,11 @@ approvals:
   destructive_slash_confirm: false
   timeout: 31536000
 
+# The TUI's look: Hermes' default skin with dark-terminal diff colours
+# (skins/homelab.yaml, which install.sh copies into each profile).
+display:
+  skin: homelab
+
 telemetry:
   shared_metrics:
     enabled: false

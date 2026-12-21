@@ -150,7 +150,9 @@ install_profile() {
   # the rewriting. Hermes' skill sync leaves a changed skill alone.
   install -D -m 644 "$HERE/skills/humanizer/SKILL.md" \
     "$home/skills/creative/humanizer/SKILL.md"
-  echo "config.yaml, SOUL.md and the humanizer skill installed in $home"
+  # The TUI skin config.yaml's display.skin names (dark-terminal diff colours).
+  install -D -m 644 "$HERE/skins/homelab.yaml" "$home/skins/homelab.yaml"
+  echo "config.yaml, SOUL.md, the humanizer skill and the homelab skin installed in $home"
 }
 
 # An overlay merged into a profile's config.yaml: dicts merge, lists gain the
