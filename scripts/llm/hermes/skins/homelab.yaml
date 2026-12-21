@@ -1,0 +1,14 @@
+# Hermes TUI skin: the default look, with diff colours for a dark terminal.
+# v1.0.8's default fills an added line with rgb(220,255,220) and a removed one
+# with rgb(255,220,220), near-white bands on a dark background. These are dark
+# fills with bright text instead. dark_colors applies only when the terminal
+# (or skin) is dark; a light terminal keeps Hermes' own diff colours.
+# install.sh puts this in every profile's skins/; config.yaml's display.skin
+# selects it.
+name: homelab
+description: Default Hermes look with dark-terminal diff colours.
+dark_colors:
+  diff_added: "#1d3b26"
+  diff_added_word: "#7ee787"
+  diff_removed: "#4a1d22"
+  diff_removed_word: "#ff9492"

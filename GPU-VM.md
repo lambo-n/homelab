@@ -613,7 +613,9 @@ History and the restore-test numbers:
   (`sas-vm:vm-101-disk-0` on `sas-pool`, ext4 labelled `hermes`, `nofail` in
   `/etc/fstab`), mounted at exactly that path because its Python environment
   holds absolute paths ([`SAS-STORAGE.md`](SAS-STORAGE.md)). **`scripts/llm/hermes/` is the
-  whole setup**: `config.yaml`, `SOUL.md`, the humanizer skill, `patches/`
+  whole setup**: `config.yaml`, `SOUL.md`, the humanizer skill, the `homelab`
+  TUI skin (`skins/homelab.yaml`: Hermes' default look with dark diff fills,
+  since the stock ones are near-white on a dark terminal), `patches/`
   (local fixes to the release's source), and `install.sh`, which installs the
   pinned release, applies the patches and copies the rest into `~/.hermes/` on
   any Linux machine on the LAN (re-run with `--config-only` after editing any
