@@ -756,7 +756,7 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 |---|---|
 | Namespace | `media`, two Kustomizations: `media-storage` (NFS PVs/PVCs, `prune: false`) and `jellyfin` (`dependsOn` it) |
 | Image | official `jellyfin/jellyfin`, digest-pinned in `kubernetes/apps/media/jellyfin/app/deployment.yaml`, Renovate-tracked |
-| Reached at | `LoadBalancer` Service on `:8096` (klipper, every node IP), LAN only |
+| Reached at | `LoadBalancer` Service on `:8096` (klipper, every node IP) on the LAN; from tailnet members at `http://192.168.50.104:8096` through the subnet route ([*Tailscale (host)*](#tailscale-host)). Not on the tunnel |
 | Node | `k3s-worker1`, pinned, because `/config` is `local-path` |
 | `/config` | `local-path` PVC `jellyfin-config`: SQLite database, users, settings |
 | `/config/metadata`, `/cache` | NFS `/sas-pool/jellyfin` (subdirs `metadata`, `cache`), read-write. Transcode segments land in `/cache/transcodes` |
@@ -788,9 +788,15 @@ turn out to be needed often.
 > one write path.
 
 > ⚠️ **Jellyfin's own accounts are the only auth**, unlike the other LAN
-> services here, which have none. Keep the admin account's password strong
-> anyway; the service is not on the tunnel and the tailnet grants nothing
-> on `:8096`.
+> services here, which have none, and the tailnet grants its port. Keep the
+> admin account's password strong. It is not on the cloudflared tunnel, so
+> the internet at large cannot reach it.
+
+> ⚠️ **Away from home, streams cross the tailnet, often through a DERP relay
+> on mobile data.** That limits bitrate, and anything over the limit is
+> transcoded on worker1's CPU. Set the app's maximum streaming bitrate for
+> mobile data, so it asks for a stream the server can direct-play or
+> transcode cheaply.
 
 **Checking it** — from any LAN device:
 
@@ -980,7 +986,7 @@ state.
 | gateway `100.75.44.72` `tcp:22` | the `ProxyJump` hop |
 | `192.168.50.101` `tcp:8006`, `tcp:445` | Proxmox UI/API, and the `[data]` Samba share ([`SAS-STORAGE.md`](SAS-STORAGE.md)) |
 | `192.168.50.33` `tcp:443` | iDRAC9 web UI and HTML5 virtual console |
-| `192.168.50.104` `tcp:80`, `tcp:8123`, `tcp:8080` | Traefik (Grafana), Home Assistant, and SearXNG for Hermes Agent's web search on a tailnet device ([*searxng*](#searxng)) |
+| `192.168.50.104` `tcp:80`, `tcp:8123`, `tcp:8080`, `tcp:8096` | Traefik (Grafana), Home Assistant, SearXNG for Hermes Agent's web search on a tailnet device ([*searxng*](#searxng)), and Jellyfin for the phone app away from home ([*jellyfin*](#jellyfin)) |
 | `192.168.50.107` `tcp:8080`, `tcp:8082`, `tcp:8083` | the LLM router, for Hermes off the LAN, image generation (only answers in image mode) and the humanizer (only answers beside `qwen4-35b-humanizer`); API key still required ([`GPU-VM.md`](GPU-VM.md)) |
 | `autogroup:internet` | the exit node |
 
@@ -1033,6 +1039,7 @@ fish-safe one-liners:
 | `curl -skI https://192.168.50.101:8006/api2/json/version \| head -1` | any HTTP status (`501` — PVE refuses `HEAD`) |
 | `curl -sI 192.168.50.104 \| head -1` | `302 Found` |
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.104:8080/healthz` | `200` (SearXNG) |
+| `curl -s -m5 http://192.168.50.104:8096/health` | `Healthy` (Jellyfin) |
 | `curl -sk -m5 -o /dev/null -w '%{http_code}' https://192.168.50.33/` | any HTTP status (iDRAC answers) |
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8080/v1/models` | `401` |
 | `curl -s -m5 -o /dev/null -w '%{http_code}' http://192.168.50.107:8081/v1/models` | `000` |

@@ -26,7 +26,7 @@ under [The stack](#the-stack).
 | **Observability** | Prometheus, Alertmanager and Grafana for the cluster, the Flux stack and VM 105 | `observability` | `:80` on any node IP (LAN only) |
 | **Transcribe** | A personal mp3-to-text tool over HTTP, calling VM 105's whisper.cpp for the owner's own schoolwork | `transcribe` | `:8000` on any node IP (LAN only) |
 | **Search** | SearXNG, a metasearch backend for a `web_search` tool the LLM presets on VM 105 call | `search` | `:8080` on any node IP (LAN only) |
-| **Jellyfin** | Media server for the owner's film and TV library on `sas-pool`, filled over the `[data]` Samba share | `media` | `:8096` on any node IP (LAN only) |
+| **Jellyfin** | Media server for the owner's film and TV library on `sas-pool`, filled over the `[data]` Samba share | `media` | `:8096` on any node IP (LAN and tailnet) |
 
 Adding one means a directory under `kubernetes/apps/`, its own `ks.yaml`, and a row
 above.
@@ -218,7 +218,7 @@ in the *Guests* table before it is set.
   | Path | What it reaches | Logged? |
   |---|---|---|
   | `ProxyJump` SSH through the gateway | a shell on a guest | yes — `/var/log/ts-ssh-records` |
-  | The subnet route, from a tailnet device running `--accept-routes` | only what [`tailscale/policy.hujson`](tailscale/policy.hujson) grants: PVE `:8006` and Samba `:445`, iDRAC `:443` on `.33`, Traefik `:80`, HA `:8123` and SearXNG `:8080` on `.104`, and the LLM router `:8080`/`:8082`/`:8083` on `.107`. Everything else is denied | no |
+  | The subnet route, from a tailnet device running `--accept-routes` | only what [`tailscale/policy.hujson`](tailscale/policy.hujson) grants: PVE `:8006` and Samba `:445`, iDRAC `:443` on `.33`, Traefik `:80`, HA `:8123`, SearXNG `:8080` and Jellyfin `:8096` on `.104`, and the LLM router `:8080`/`:8082`/`:8083` on `.107`. Everything else is denied | no |
 
   > ⚠️ **Session logs cover the SSH path only.** A routed request to a granted
   > port opens no SSH session and leaves no log. The policy limits where the
