@@ -929,8 +929,13 @@ state.
 Everything else through the route is denied: NFS, the k3s API, the LLM
 API's `fast` port (8081), SSH straight to a guest, and traffic between the laptop and the home PC.
 `ProxyJump` to every host in `ssh-config` works, because the second hop is the
-gateway's *own* LAN traffic, which grants do not govern. The `ssh` block is the
-console default (check mode, `autogroup:self`).
+gateway's *own* LAN traffic, which grants do not govern. The `ssh` block is
+check mode on `autogroup:self` with `checkPeriod: 168h`: a Tailscale SSH
+session between a member's own devices (the Hermes phone app to the home PC,
+[`GPU-VM.md`](GPU-VM.md)) asks for a Tailscale sign-in once a week instead of
+the default every 12 hours. The period covers every own-device pair; making it
+apply to the phone alone would need tags, which take a device out of
+`autogroup:self`.
 
 > ⚠️ **The grants apply at home too.** A member with `--accept-routes` sends
 > `192.168.50.0/24` traffic through the subnet route even on the LAN (on
