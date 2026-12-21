@@ -56,6 +56,7 @@ One directory per app under `kubernetes/apps/`, each `ks.yaml` (a Flux
 | `kured` | reboots k3s nodes after unattended-upgrades installs a kernel, one at a time, 03:00–06:00 Pacific |
 | `transcribe` | A personal mp3-to-text tool, LAN only, calling `wyoming-whisper` on VM 105 |
 | `search` | SearXNG, the metasearch backend for the `web_search` tool the `llm` CLI on VM 105 calls ([`GPU-VM.md`](GPU-VM.md) → *Tool calling*) |
+| `media` | Jellyfin, serving the library on `sas-pool` over NFS, CPU transcoding ([`SAS-STORAGE.md`](SAS-STORAGE.md) → *Jellyfin*) |
 
 Adding a workload means a new directory, its own `ks.yaml`, and a row in
 `README.md` → *What runs on it*.

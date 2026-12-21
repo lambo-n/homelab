@@ -43,7 +43,7 @@ Two traps worth stating plainly:
 
 PGDATA lives on a **zvol on this same pool** — block storage attached to
 `k3s-worker2`, mounted where `local-path` provisions (`archive/STORAGE.md`).
-Five datasets are covered:
+Six datasets are covered:
 
 | Dataset | Holds | Notes |
 |---|---|---|
@@ -52,6 +52,11 @@ Five datasets are covered:
 | `archive-pool/ts-ssh-records` | Tailscale SSH session recordings | added 2026-09-09 |
 | `sas-pool/data` | Personal storage / Samba share | added 2026-09-09, `recursive = yes` |
 | `sas-pool/vm` | the dev VM's Hermes Agent disk (`vm-101-disk-0`, session database) and all three of `win11`'s disks (`vm-106-disk-0..2`) | `recursive = yes`, so each zvol under it |
+| `sas-pool/data/media` | the Jellyfin library | its own entry overrides `sas-pool/data`'s recursion with the shorter `media` template |
+
+**`sas-pool/jellyfin` (Jellyfin's cache and transcodes) is deliberately not
+in `sanoid.conf`**: everything in it is regenerable and transcode segments
+would only churn snapshots.
 
 **`llm-pool` is deliberately not in `sanoid.conf`.** It holds VM 105's model
 weights: multi-GB files that are re-downloadable, where every snapshot would
@@ -62,7 +67,8 @@ pin gigabytes for nothing (see [`GPU-VM.md`](GPU-VM.md)).
 `/etc/sanoid/sanoid.conf` on `.101` is rendered from
 [`ansible/roles/sanoid/templates/sanoid.conf.j2`](ansible/roles/sanoid/templates/sanoid.conf.j2) —
 that template is the source of truth; this table is a summary, not a copy to
-edit separately. 24 hourly / 30 daily / 6 monthly:
+edit separately. `archival` is 24 hourly / 30 daily / 6 monthly; `media` is
+24 hourly / 7 daily, keeping the hourlies so `HostSnapshotStale` still holds:
 
 | Dataset | Template | Recursive |
 |---|---|---|
@@ -71,6 +77,7 @@ edit separately. 24 hourly / 30 daily / 6 monthly:
 | `archive-pool/ts-ssh-records` | `archival` | no |
 | `sas-pool/data` | `archival` | yes |
 | `sas-pool/vm` | `archival` | yes |
+| `sas-pool/data/media` | `media` | no |
 
 Tabs, not spaces, for the indented lines in the rendered file — sanoid's INI
 parser is strict about it and a space-indented key is silently ignored rather

@@ -21,6 +21,22 @@
 	use_template = archival
 	recursive = yes
 
+{# Overrides the recursive sas-pool/data entry for the Jellyfin library: a
+   week of dailies, so a deleted film frees its space in days, not six months.
+   Hourlies stay so HostSnapshotStale (2 h) holds for this dataset too. #}
+[sas-pool/data/media]
+	use_template = media
+	recursive = no
+
+[template_media]
+	frequently = 0
+	hourly = 24
+	daily = 7
+	monthly = 0
+	yearly = 0
+	autosnap = yes
+	autoprune = yes
+
 [template_archival]
 	frequently = 0
 	hourly = 24

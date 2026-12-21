@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jellyfin
+  namespace: media
+spec:
+  replicas: 1
+  # RWO local-path config and a single-writer SQLite database: the old pod
+  # must be gone before the new one mounts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: jellyfin
+  template:
+    metadata:
+      labels:
+        app: jellyfin
+    spec:
+      # Worker1's root filesystem, NOT worker2, where local-path writes onto the
+      # archive-pool PGDATA zvol. local-path is node-local, so this selector is
+      # what keeps the config volume findable.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-worker1
+      securityContext:
+        # Owns /sas-pool/jellyfin on the host (SAS-STORAGE.md). The library is
+        # world-readable (Samba's 0664/0775 masks), so any uid can read it.
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: jellyfin
+          image: docker.io/jellyfin/jellyfin:12.4.20261026-211555@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
+          env:
+            - name: TZ
+              value: America/Los_Angeles
+          ports:
+            - name: http
+              containerPort: 8096
+          # The image's own layout: JELLYFIN_DATA_DIR=/config (so the metadata
+          # path is /config/metadata) and JELLYFIN_CACHE_DIR=/cache, which also
+          # holds transcode segments.
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: cache
+              mountPath: /cache
+              subPath: cache
+            - name: cache
+              mountPath: /config/metadata
+              subPath: metadata
+            - name: media
+              mountPath: /media
+              readOnly: true
+          # The first start creates the database and can take a while on a
+          # cold NFS cache.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            # No CPU limit: software transcoding should take whatever worker1
+            # has free (it idles near 1%), not be throttled mid-stream.
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 6Gi
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: jellyfin-config
+        - name: cache
+          persistentVolumeClaim:
+            claimName: jellyfin-cache
+        - name: media
+          persistentVolumeClaim:
+            claimName: media-library
+            readOnly: true

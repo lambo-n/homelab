@@ -1,0 +1,45 @@
+# Both export from the Proxmox host (.101). The datasets, exports and sanoid
+# policy are host config, outside Flux: SAS-STORAGE.md -> sas-pool/data/media.
+#
+# The capacity figures are inert metadata (GITOPS.md -> k3s / storage
+# substrate); the real ceiling is the pool and the dataset reservation.
+
+# The library. sas-pool/data/media, inside the [data] Samba share, which is
+# how media gets onto it. Exported read-only: Jellyfin never writes here.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+  name: media-library-pv
+spec:
+  storageClassName: ""
+  capacity:
+    storage: 4Ti
+  accessModes:
+    - ReadOnlyMany
+  persistentVolumeReclaimPolicy: Retain
+  nfs:
+    server: 192.168.50.101
+    path: /sas-pool/data/media
+    readOnly: true
+---
+# Jellyfin's cache, transcodes and metadata images. sas-pool/jellyfin, outside
+# the Samba share and outside sanoid: all of it is regenerable, and transcode
+# segments would only churn snapshots.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+  name: jellyfin-cache-pv
+spec:
+  storageClassName: ""
+  capacity:
+    storage: 200Gi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  nfs:
+    server: 192.168.50.101
+    path: /sas-pool/jellyfin
