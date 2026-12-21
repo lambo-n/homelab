@@ -817,7 +817,7 @@ transcoding.
 
 | | |
 |---|---|
-| Chart | **96.5.0** (appVersion `v0.95.2`), `observability` namespace, no `dependsOn` |
+| Chart | **96.9.1** (appVersion `v0.96.0`), `observability` namespace, no `dependsOn` |
 | Prometheus | 60s scrape, `retention: 15d`, `retentionSize: 5GiB`, ~72,000 active series, pinned to **k3s-worker1** |
 | Storage | `local-path` — TSDB 8Gi nominal, Grafana 2Gi, Alertmanager 1Gi, all on worker1 |
 | Grafana | LAN-only Traefik Ingress, no host rule (reached by node IP alone); admin password in `grafana-admin.sops.yaml`; Reloader-annotated |
@@ -1074,7 +1074,7 @@ verification runs): [`archive/TAILSCALE-SUBNET-ROUTE.md`](archive/TAILSCALE-SUBN
 
 | | |
 |---|---|
-| Version | **1.13.11**, pinned in `mise.toml`. State lives on the dev VM and is backed up with it |
+| Version | **1.13.12**, pinned in `mise.toml`. State lives on the dev VM and is backed up with it |
 | Applies | run **by hand from the dev VM, never reconciled from inside the cluster** — see the [scope split](#scope-flux-manages-the-cluster-not-the-hypervisor) |
 | Layout | two roots with separate state: `tofu/proxmox/` and `tofu/cloudflare/`. A plan in one needs no token for the other |
 | Proxmox | `tofu/proxmox/proxmox-vms.tf` (dev, control, two workers) + `tofu/proxmox/proxmox-container.tf` (`tailscale-gateway`, CTID 100). All five carry `prevent_destroy`; every body generated from the live guest with `-generate-config-out`, then reviewed |

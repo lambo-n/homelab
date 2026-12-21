@@ -401,13 +401,13 @@ Postgres driver. Reads `postgres-cnpg-rw`. Authenticates callers with a JWT whos
 signing key is the one secret shared with Cloudflare.
 → `kubernetes/apps/sunfire/postgrest/`
 
-**cert-manager** `v1.21.4` — present **only** because the barman plugin hard-requires
+**cert-manager** `v1.22.0` — present **only** because the barman plugin hard-requires
 it for its internal mTLS. It issues nothing else; there is no `ClusterIssuer`.
 → `kubernetes/apps/cert-manager/`
 
 ### Networking
 
-**cloudflared** `2026.12.1` — an outbound-only tunnel to the Cloudflare edge. It is
+**cloudflared** `2026.12.2` — an outbound-only tunnel to the Cloudflare edge. It is
 **locally managed**: the ingress map is a ConfigMap in this repo, not a dashboard
 setting.
 → `kubernetes/apps/sunfire/cloudflared/`
@@ -418,7 +418,7 @@ klipper LoadBalancer on `:8123` directly. Any future LAN-only UI goes here rathe
 than on the tunnel.
 → ships with k3s, not managed here
 
-**OpenTofu** `1.13.11` — declares the two Cloudflare DNS records and all six
+**OpenTofu** `1.13.12` — declares the two Cloudflare DNS records and all six
 Proxmox guests. Runs **by hand from the dev VM, never from inside the cluster** —
 a reconciler that can delete the VMs it runs on is the failure mode this whole
 layer split exists to avoid.
@@ -426,7 +426,7 @@ layer split exists to avoid.
 
 ### Observability
 
-**kube-prometheus-stack** chart `96.5.0` — Prometheus `v3.17.0`, Alertmanager
+**kube-prometheus-stack** chart `96.9.1` — Prometheus `v3.17.0`, Alertmanager
 `v0.35.1`, Grafana `13.4.0`, node-exporter and kube-state-metrics. About 30
 scrape targets and 250 rules, two thirds of them alerting. Alerts fire and are visible; nothing is pushed anywhere,
 deliberately.
