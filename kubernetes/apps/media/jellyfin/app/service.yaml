@@ -1,0 +1,18 @@
+# LoadBalancer through k3s ServiceLB (klipper): answers on :8096 at every node
+# address, .104-.106, the same mechanism home-assistant's :8123 uses.
+#
+# LAN-only, not on the cloudflared tunnel. Jellyfin has its own user accounts,
+# unlike the other LAN services here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: jellyfin
+  namespace: media
+spec:
+  type: LoadBalancer
+  selector:
+    app: jellyfin
+  ports:
+    - name: http
+      port: 8096
+      targetPort: http

@@ -26,6 +26,7 @@ under [The stack](#the-stack).
 | **Observability** | Prometheus, Alertmanager and Grafana for the cluster, the Flux stack and VM 105 | `observability` | `:80` on any node IP (LAN only) |
 | **Transcribe** | A personal mp3-to-text tool over HTTP, calling VM 105's whisper.cpp for the owner's own schoolwork | `transcribe` | `:8000` on any node IP (LAN only) |
 | **Search** | SearXNG, a metasearch backend for a `web_search` tool the LLM presets on VM 105 call | `search` | `:8080` on any node IP (LAN only) |
+| **Jellyfin** | Media server for the owner's film and TV library on `sas-pool`, filled over the `[data]` Samba share | `media` | `:8096` on any node IP (LAN only) |
 
 Adding one means a directory under `kubernetes/apps/`, its own `ks.yaml`, and a row
 above.
@@ -66,6 +67,17 @@ transcribe.sh`. The service is deliberately LAN-only, so a device that isn't
 on the LAN (a laptop on the tailnet away from home) instead runs
 `scripts/transcribe-remote.sh`, which relays the audio through an SSH session
 to the dev VM rather than opening the service to the tailnet.
+
+### Jellyfin — the media library
+
+Jellyfin in the `media` namespace serves a film and TV library from
+`sas-pool`. Media gets there through the `[data]` Samba share the owner
+already mounts: anything copied into its `media/` folder appears to
+Jellyfin, which mounts that dataset read-only over NFS. It transcodes on the
+CPU, because the only GPU in the host belongs to VM 105, so clients that
+direct-play (the Jellyfin apps on a TV, a browser on the LAN) are the
+intended path and a 4K re-encode is not.
+→ `GITOPS.md` → *jellyfin*, [`SAS-STORAGE.md`](SAS-STORAGE.md) → *Jellyfin*
 
 ### Sunfire — backing a Cloudflare Worker
 
@@ -180,7 +192,10 @@ argument in `GITOPS.md`; the scarce resource here is **disk**, not compute.
 | LLM model weights | `llm-pool` (single disk, `sde`) | 1400 GiB zvol attached to VM 105 as `/models` (ext4, `largefile4`). **No redundancy, no snapshots** — weights are re-downloadable |
 | SSH session logs (a daemon on the gateway, not Tailscale's recorder) | `archive-pool` | `/archive-pool/ts-ssh-records`, bind-mounted into CTID 100 as `/var/log/ts-ssh-records` |
 | Windows 11 workstation (VM 106) | `sas-pool` | `sas-pool/vm/vm-106-disk-*` (EFI vars, 256 GiB system disk, vTPM state) through the `sas-vm` storage, under sanoid via `sas-pool/vm`'s `recursive = yes` |
-| Personal storage / media | `sas-pool` | `/sas-pool/data`, native host RAIDZ1 under sanoid, exported via Samba (`[data]`) |
+| Personal storage | `sas-pool` | `/sas-pool/data`, native host RAIDZ1 under sanoid, exported via Samba (`[data]`) |
+| Jellyfin library | `sas-pool` | `sas-pool/data/media` (500 GiB reserved), the `media/` folder of the `[data]` share; NFS read-only to the k3s nodes. A week of snapshots, not six months |
+| Jellyfin cache, transcodes, metadata images | `sas-pool` | `sas-pool/jellyfin`, NFS read-write, no snapshots (all regenerable) |
+| Jellyfin database and settings | `k3s-worker1` root disk | `local-path`, small: metadata images live on NFS |
 
 > ⚠️ **Destroying or rebuilding `archive-pool` takes `k3s-worker2`'s database disk with it** (PGDATA is a zvol on that pool), so pool work requires that VM stopped first.
 
@@ -496,6 +511,9 @@ kubernetes/apps/
   │     └── plugin-barman-cloud/  backup plugin (must share the operator's namespace)
   ├── infisical/          Infisical Operator
   ├── kured/              reboots k3s nodes after kernel updates, drained, one at a time
+  ├── media/
+  │     ├── storage/        NFS PVs + PVCs on sas-pool  (prune permanently disabled)
+  │     └── jellyfin/       media server, LAN only, CPU transcoding
   ├── observability/
   │     ├── kube-prometheus-stack/  Prometheus, Alertmanager, Grafana, exporters
   │     ├── flux-monitoring/        PodMonitors, Flux alerts, Flux dashboards
@@ -556,6 +574,10 @@ flowchart LR
   subgraph ns_kured["kured"]
     kured["kured"]
   end
+  subgraph ns_media["media"]
+    jellyfin["jellyfin"]
+    media_storage["media-storage"]
+  end
   subgraph ns_observability["observability"]
     dev_vm["dev-vm"]
     flux_monitoring["flux-monitoring"]
@@ -590,6 +612,7 @@ flowchart LR
   kube_prometheus_stack --> flux_monitoring
   voice_db --> home_assistant
   kube_prometheus_stack --> host_monitoring
+  media_storage --> jellyfin
   kube_prometheus_stack --> kured
   kube_prometheus_stack --> llm_vm
   cert_manager --> plugin_barman_cloud
@@ -705,7 +728,7 @@ to survive.
 | [`SANOID.md`](SANOID.md) | ZFS snapshot policy — which datasets, on what schedule |
 | [`SAS-STORAGE.md`](SAS-STORAGE.md) | `sas-pool` — architecture, snapshots, Samba access |
 | [`HOST-MONITORING.md`](HOST-MONITORING.md) | SMART tests, scrubs and host metrics — what's live and what's still open |
-| [`runbooks/`](runbooks/) | Repeatable procedures — the CNPG restore drill, the off-site (B2) restore drill, the snapshot rollback drill |
+| [`runbooks/`](runbooks/) | Repeatable procedures — the CNPG restore drill, the off-site (B2) restore drill, the snapshot rollback drill, Jellyfin's storage on `sas-pool` |
 | [`archive/`](archive/) | Completed one-time runbooks and superseded designs, kept for history |
 | `tofu/README.md` | The two OpenTofu roots (`cloudflare/`, `proxmox/`), their tokens, and the import procedure |
 | `AGENTS.md` | Orientation for AI assistants working in this tree |

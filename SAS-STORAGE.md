@@ -149,6 +149,36 @@ pvesm add zfspool sas-vm --pool sas-pool/vm --content images --sparse 1
 > The snapshot drill ([`runbooks/SANOID-VERIFY.md`](runbooks/SANOID-VERIFY.md))
 > sees the partition header only, not the contents.
 
+### Jellyfin — `sas-pool/data/media` and `sas-pool/jellyfin`
+
+Two datasets back the Jellyfin workload (`GITOPS.md` → *jellyfin*), both
+exported over NFS to the three k3s nodes only:
+
+| Dataset | Mountpoint | Properties | NFS | Snapshots |
+|---|---|---|---|---|
+| `sas-pool/data/media` | `/sas-pool/data/media` | `recordsize=1M`, `atime=off`, **`reservation=500G`** | `ro` | `media` template: 24 hourly, 7 daily |
+| `sas-pool/jellyfin` | `/sas-pool/jellyfin` | `recordsize=1M`, `atime=off` | `rw` | none — cache, transcodes and metadata images are regenerable |
+
+- **The library is inside `[data]`**, so it appears in the share as a
+  `media/` folder and the owner copies media in from any client. Being a
+  child dataset doesn't change that: Samba follows the mountpoint.
+- **`reservation=500G` guarantees the library at least 500 GiB** whatever
+  else fills the pool. There is no quota; the pool itself is the ceiling.
+- **`recordsize=1M`** suits large sequential video files (fewer, larger
+  blocks; less metadata). `zstd` is inherited and costs little on
+  already-compressed video.
+- **Ownership:** `media` belongs to `lambo` (the Samba user) and is
+  world-readable through the share's `create mask`/`directory mask`, so the
+  pod's uid 1000 reads it without a matching account. `jellyfin` (and its
+  `cache` and `metadata` subdirectories, which the pod's `subPath` mounts
+  need to exist already) belongs to uid/gid 1000, because `root_squash` keeps
+  the kubelet from creating them.
+- **The NFS rule in `host.fw` that lets the nodes reach `archive-pool`
+  covers these exports too**; it is per port, not per path.
+
+Creating them, and recreating them after a pool rebuild:
+[`runbooks/JELLYFIN-STORAGE.md`](runbooks/JELLYFIN-STORAGE.md).
+
 ---
 
 ## Snapshot Protection (Sanoid)
@@ -167,6 +197,9 @@ using the `archival` template:
 ```
 
 - Retention: 24 hourly / 30 daily / 6 monthly snapshots.
+- **`sas-pool/data/media` overrides that** with its own `media` template
+  (24 hourly / 7 daily), so a deleted film frees its space within a week
+  instead of staying pinned for six months.
 - Pruning and creation managed automatically by `sanoid.timer` (every 15 minutes).
 
 ---

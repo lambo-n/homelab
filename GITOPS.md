@@ -40,6 +40,7 @@ Open items and remaining backlog live in [`BACKLOG.md`](BACKLOG.md), not here.
 | PostgREST | [↓](#postgrest) | `401` on anonymous is correct, not a fault |
 | transcribe-api | [↓](#transcribe-api) | `whisper-server` serializes requests behind one GPU mutex |
 | searxng | [↓](#searxng) | No redis, so the request limiter is off — fine for one caller, not a public instance |
+| jellyfin | [↓](#jellyfin) | CPU transcoding only; the B70 is VM 105's and its VRAM is full |
 | kube-prometheus-stack | [↓](#kube-prometheus-stack) | The Flux alert every guide gives you queries a metric that no longer exists |
 | sanoid (host) | [↓](#sanoid-host) | A snapshot of a live Postgres is crash-consistent, not a backup |
 | Tailscale (host) | [↓](#tailscale-host) | The policy file is applied by CI on merge; the console is locked against edits |
@@ -744,6 +745,63 @@ curl 'http://192.168.50.104:8080/search?q=test&format=json'
 
 A healthy response is a JSON body with a non-empty `results` array. Any of
 the three node IPs work; the web UI is the same URL without `format=json`.
+
+---
+
+## jellyfin
+
+**Config at a glance**
+
+| | |
+|---|---|
+| Namespace | `media`, two Kustomizations: `media-storage` (NFS PVs/PVCs, `prune: false`) and `jellyfin` (`dependsOn` it) |
+| Image | official `jellyfin/jellyfin`, digest-pinned in `kubernetes/apps/media/jellyfin/app/deployment.yaml`, Renovate-tracked |
+| Reached at | `LoadBalancer` Service on `:8096` (klipper, every node IP), LAN only |
+| Node | `k3s-worker1`, pinned, because `/config` is `local-path` |
+| `/config` | `local-path` PVC `jellyfin-config`: SQLite database, users, settings |
+| `/config/metadata`, `/cache` | NFS `/sas-pool/jellyfin` (subdirs `metadata`, `cache`), read-write. Transcode segments land in `/cache/transcodes` |
+| `/media` | NFS `/sas-pool/data/media`, **read-only** |
+| Runs as | uid/gid 1000, which owns `/sas-pool/jellyfin` on the host |
+| Transcoding | software (`jellyfin-ffmpeg` on the CPU); no CPU limit, so it takes worker1's idle cores |
+| Host side | datasets, ownership, NFS exports, sanoid: [`runbooks/JELLYFIN-STORAGE.md`](runbooks/JELLYFIN-STORAGE.md), run before the first reconcile |
+
+**Why on k3s and not VM 105.** The Arc Pro B70 on VM 105 is the only video
+hardware in the host (the Xeon Silver 4314 has no iGPU), and its media engine
+would transcode far better than four vCPUs. It is still the wrong place: the
+router presets fill the card's 32 GiB to within about a gigabyte
+([`GPU-VM.md`](GPU-VM.md)), image mode takes the whole card, and a
+transcode's VRAM allocation competing with a loaded model risks the same
+device-lost faults the card already has. A Jellyfin `ffmpeg` holding
+`/dev/dri/renderD128` would also block `llm-reboot`. On k3s it is a
+GitOps workload like the rest, and direct play needs no GPU at all.
+**Revisit if** a second, small GPU goes into the host for a k3s worker (an
+Arc A310-class card has the same media engine), or if 4K-to-1080p transcodes
+turn out to be needed often.
+
+> ⚠️ **SQLite stays off NFS.** `/config` is `local-path` on purpose; only
+> the regenerable metadata images and cache are on NFS. Moving `/config` to
+> NFS invites database corruption from NFS locking.
+
+> ⚠️ **The library mount is read-only, so Jellyfin cannot delete media or
+> save NFO files and artwork next to it.** Leave *Save artwork into media
+> folders* and *Allow media deletion* off. The `[data]` Samba share is the
+> one write path.
+
+> ⚠️ **Jellyfin's own accounts are the only auth**, unlike the other LAN
+> services here, which have none. Keep the admin account's password strong
+> anyway; the service is not on the tunnel and the tailnet grants nothing
+> on `:8096`.
+
+**Checking it** — from any LAN device:
+
+```bash
+curl -s http://192.168.50.104:8096/health
+```
+
+`Healthy` means the server is up. Then, in the web UI, a file copied into
+the share's `media/` folder shows up after a library scan and plays; the
+dashboard's *Active devices* shows whether it is direct-playing or
+transcoding.
 
 ---
 

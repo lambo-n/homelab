@@ -1,0 +1,24 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: jellyfin
+  namespace: flux-system
+spec:
+  interval: 30m
+  timeout: 10m
+  path: ./kubernetes/apps/media/jellyfin/app
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  # The config PVC carries prune: disabled; see pvc.yaml.
+  prune: true
+  wait: true
+  dependsOn:
+    # The NFS claims must be Bound before the pod can mount them.
+    - name: media-storage
+  healthChecks:
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: jellyfin
+      namespace: media

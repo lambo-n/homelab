@@ -1,0 +1,19 @@
+# /config: the SQLite library database, users, settings, plugins. Kept off NFS
+# on purpose (SQLite locking over NFS corrupts). Metadata images are not here:
+# /config/metadata is mounted from the NFS cache volume, so this stays small.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jellyfin-config
+  namespace: media
+  annotations:
+    # local-path reclaims with Delete: pruning this claim deletes every user,
+    # watch state and library setting. Removing it must be a manual act.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      # local-path enforces no quota; this is a statement, not a ceiling.
+      storage: 2Gi
