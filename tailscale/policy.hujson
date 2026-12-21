@@ -54,20 +54,20 @@
 		{"src": ["autogroup:member"], "dst": ["autogroup:internet"], "ip": ["*"]},
 	],
 
-	// Tailscale SSH: each member may SSH into their own devices, in check
-	// mode. checkPeriod is a week rather than Tailscale's 12h default, so the
-	// Hermes phone app (Tailscale SSH to the home PC, GPU-VM.md) re-signs-in
-	// weekly. It applies to every own-device session, not just the phone:
-	// singling one device out needs tags, which drop it from autogroup:self.
+	// Tailscale SSH: each member may SSH into their own devices, in accept
+	// mode (no periodic re-sign-in), so the Hermes phone app (Tailscale SSH
+	// to the home PC, GPU-VM.md) stays connected. Check mode's re-sign-in is
+	// fixed at 12h on this plan; a custom checkPeriod needs Premium. Accept
+	// covers every own-device session, not just the phone: singling one
+	// device out needs tags, which drop it from autogroup:self.
 	// No "recorder": session logs in
 	// /var/log/ts-ssh-records come from a daemon on the gateway, not Tailscale.
 	"ssh": [
 		{
-			"action":      "check",
-			"checkPeriod": "168h",
-			"src":         ["autogroup:member"],
-			"dst":         ["autogroup:self"],
-			"users":       ["autogroup:nonroot", "root"],
+			"action": "accept",
+			"src":    ["autogroup:member"],
+			"dst":    ["autogroup:self"],
+			"users":  ["autogroup:nonroot", "root"],
 		},
 	],
 }

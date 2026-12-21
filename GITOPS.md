@@ -930,10 +930,12 @@ Everything else through the route is denied: NFS, the k3s API, the LLM
 API's `fast` port (8081), SSH straight to a guest, and traffic between the laptop and the home PC.
 `ProxyJump` to every host in `ssh-config` works, because the second hop is the
 gateway's *own* LAN traffic, which grants do not govern. The `ssh` block is
-check mode on `autogroup:self` with `checkPeriod: 168h`: a Tailscale SSH
-session between a member's own devices (the Hermes phone app to the home PC,
-[`GPU-VM.md`](GPU-VM.md)) asks for a Tailscale sign-in once a week instead of
-the default every 12 hours. The period covers every own-device pair; making it
+accept mode on `autogroup:self`: a Tailscale SSH session between a member's
+own devices (the Hermes phone app to the home PC, [`GPU-VM.md`](GPU-VM.md))
+never asks for a fresh Tailscale sign-in, so being a signed-in tailnet device
+is the whole check. Check mode would ask every 12 hours, and that period is
+fixed on this plan (a custom `checkPeriod` needs Premium; the policy test
+rejects it). Accept covers every own-device pair, root included; making it
 apply to the phone alone would need tags, which take a device out of
 `autogroup:self`.
 

@@ -639,11 +639,12 @@ History and the restore-test numbers:
   tailnet address) and tunnels to the gateway's Webapp on
   `127.0.0.1:9120`. On loopback the Webapp has no sign-in gate, so the app's
   session-token field stays empty: the tailnet's SSH rule
-  ([`tailscale/policy.hujson`](tailscale/policy.hujson), check mode, own
-  devices only, a Tailscale sign-in on the phone once a week) is the only
-  lock, and no port is open beyond the tailnet. The password the app asks for
-  is ignored, since Tailscale SSH authenticates the device. The PC runs the
-  gateway as a login service with the Webapp on, both set once per machine:
+  ([`tailscale/policy.hujson`](tailscale/policy.hujson), accept mode, own
+  devices only, so no periodic Tailscale sign-in) and the phone's own lock
+  are the only locks, and no port is open beyond the tailnet. The password
+  the app asks for is ignored, since Tailscale SSH authenticates the device.
+  The PC runs the gateway as a login service with the Webapp on, both set
+  once per machine:
 
   ```bash
   hermes webapp --host 127.0.0.1 --port 9120 --no-open
