@@ -761,6 +761,7 @@ the three node IPs work; the web UI is the same URL without `format=json`.
 | `/config` | `local-path` PVC `jellyfin-config`: SQLite database, users, settings |
 | `/config/metadata`, `/cache` | NFS `/sas-pool/jellyfin` (subdirs `metadata`, `cache`), read-write. Transcode segments land in `/cache/transcodes` |
 | `/media` | NFS `/sas-pool/data/media`, **read-only** |
+| Libraries | *Shows* on `/media/Shows` (`<Show>/Season NN/`), *Movies* on `/media/Movies` (one folder per film) |
 | Runs as | uid/gid 1000, which owns `/sas-pool/jellyfin` on the host |
 | Transcoding | software (`jellyfin-ffmpeg` on the CPU); no CPU limit, so it takes worker1's idle cores |
 | Host side | datasets, ownership, NFS exports, sanoid: [`runbooks/JELLYFIN-STORAGE.md`](runbooks/JELLYFIN-STORAGE.md), run before the first reconcile |
@@ -786,6 +787,26 @@ turn out to be needed often.
 > save NFO files and artwork next to it.** Leave *Save artwork into media
 > folders* and *Allow media deletion* off. The `[data]` Samba share is the
 > one write path.
+
+> ⚠️ **New files don't appear on their own.** The library is on NFS, which
+> sends the pod no file-change events, so real-time monitoring sees nothing
+> and only the scheduled scan (every 12 hours) picks changes up. After
+> copying media in, run *Dashboard → Libraries → Scan All Libraries*. A file
+> scanned while it was still being copied keeps its short duration until the
+> next scan.
+
+> ⚠️ **Browsers transcode most of this library.** HEVC 10-bit video, styled
+> `.ass` subtitles and TrueHD audio are common in it and few browsers play
+> them, so the web UI streams those through worker1's CPU. On a PC, use the
+> Jellyfin Desktop app (Flathub `org.jellyfin.JellyfinDesktop`), whose mpv
+> player direct-plays all of them; the phone apps direct-play most.
+
+> ⚠️ **Finish the setup wizard on the device that starts it.** If the admin
+> account is created but *Finish* is never pressed, every other client opens
+> the wizard again and its requests fail as forbidden. Fix it by setting
+> `IsStartupWizardCompleted` to `true` in `/config/config/system.xml`
+> inside the pod and deleting the pod. Only a fresh `jellyfin-config` PVC
+> can hit this.
 
 > ⚠️ **Jellyfin's own accounts are the only auth**, unlike the other LAN
 > services here, which have none, and the tailnet grants its port. Keep the

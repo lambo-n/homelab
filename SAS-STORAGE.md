@@ -173,6 +173,18 @@ exported over NFS to the three k3s nodes only:
   `cache` and `metadata` subdirectories, which the pod's `subPath` mounts
   need to exist already) belongs to uid/gid 1000, because `root_squash` keeps
   the kubelet from creating them.
+- **Moving files into the library from elsewhere in the pool costs no
+  space.** `media` is its own dataset, so `cp --reflink=always` fails with
+  `Invalid cross-device link` (the kernel's clone call is per-filesystem),
+  but plain `cp` or `cp --reflink=auto` uses `copy_file_range`, which ZFS
+  block-clones across datasets in the same pool: seconds per hundred
+  gigabytes, no new data written. `zpool get bcloneused sas-pool` rising by
+  the size copied confirms it cloned.
+- **Copy finished files into the share; don't download into it.** Anything
+  that writes at random offsets for hours, such as a torrent client, stalls
+  on a desktop's SMB mount (KDE's `kio-fuse` caches and re-uploads whole
+  files) and can hang the client. Download to a local disk and copy the
+  finished file in.
 - **The NFS rule in `host.fw` that lets the nodes reach `archive-pool`
   covers these exports too**; it is per port, not per path.
 
