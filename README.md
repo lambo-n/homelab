@@ -513,7 +513,7 @@ kubernetes/apps/
   ├── kured/              reboots k3s nodes after kernel updates, drained, one at a time
   ├── media/
   │     ├── storage/        NFS PVs + PVCs on sas-pool  (prune permanently disabled)
-  │     └── jellyfin/       media server, LAN only, CPU transcoding
+  │     └── jellyfin/       media server, LAN and tailnet, CPU transcoding
   ├── observability/
   │     ├── kube-prometheus-stack/  Prometheus, Alertmanager, Grafana, exporters
   │     ├── flux-monitoring/        PodMonitors, Flux alerts, Flux dashboards
