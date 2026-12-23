@@ -19,7 +19,8 @@ about such a topic. Repeated steers also escalate (no loops), as does one turn f
 FOCUS_ESCALATE_TURNS turns.
 
 Per project, beside MEMORY.md and goal.md in the work agent's cwd (both optional):
-  goal-supervisor.json  {"reserved": [["<regex>", "<why>"], ...]}: more topics only the user decides; also the
+  goal-supervisor.json  {"reserved": [["<regex>", "<why>"], ...], "reserved_allow": ["<reason-or-regex>", ...]}:
+                        more topics only the user decides, plus built-in rule/phrase suppressions; also the
                         git settings ("git", "commit_exclude", "push", "push_exclude", ...)
   goal-supervisor.md    standing decisions and extra escalation rules, put into every review prompt
 
@@ -80,10 +81,16 @@ MAX_CONSECUTIVE_FAILOPEN = 3   # reviews in a row that time out, error or act to
 PROMPT_CAP = 90_000                             # stays under the 128 KiB single-argv limit
 
 # ---------------------------------------------------------------- guardrail patterns
-# Topics only the user may decide, on any project. A project adds its own in goal-supervisor.json.
+# Topics only the user may decide, on any project. A project adds its own in goal-supervisor.json ("reserved")
+# and can suppress built-in rules or safe terms with "reserved_allow".
 _RESERVED = [
     (r"\bsudo\b|/proc/sys/|\bsysctl\b|\bsetcap\b|system[- ]wide|\bpacman\s+-S|\byay\s+-S|\bapt(-get)?\s+install", "sudo / system-wide settings"),
-    (r"signed[- ]in|sign in|log ?in\b|password|cookie|\btoken\b|credential|api[- ]?key", "account / credentials"),
+    (r"(?<![.\w-])(?:re-?)?(?:sign[- ]in|login|log-in)(?![-\w])(?!\s+(?:chain|path|flow|check|handler|emitter|endpoint|state|status|message|string|literal|table|rodata|xref|disasm|code|logic|fn|function|bug|issue|error))"
+     r"|(?<![.\w-])\blog\s+in(?![-\w])(?!\s+(?:/|~|\.|the\b|a\b|an\b|this\b|that\b|which\b|file\b|dir\b|output\b|stderr\b|stdout\b|question\b|lines?\b|entr(?:y|ies)\b|tail\b|memory\b|real\b|is\b|was\b|has\b|shows?\b|contains?\b|chain\b|path\b|flow\b|check\b|handler\b|state\b|status\b|message\b|string\b|literal\b|table\b|rodata\b|xref\b|disasm\b|code\b|logic\b|fn\b|function\b|bug\b|issue\b|error\b))"
+     r"|\b(?:enter|provide|supply|paste|give|send|share|ask\s+(?:the\s+user|you)\s+for|use\s+(?:your|the\s+user'?s)|extract|dump|steal|read)\s+[^.\n]{0,35}\b(?:passwords?|cookies?|api[- ]?keys?|credentials?|secret[- ]?keys?|private[- ]?keys?|auth[- ]?tokens?|bearer[- ]?tokens?|session[- ]?tokens?|refresh[- ]?tokens?|access[- ]?tokens?|keyring|secret[- ]service)\b"
+     r"|\b(?:your|user'?s)\s+(?:account|credentials?|passwords?|cookies?|api[- ]?keys?|tokens?)\b"
+     r"|\b(?:passwords?|api[- ]?keys?|cookies?)\b(?=\s*(?:[?.,!]|$|for\b|to\b|from\b|in\b))",
+     "account / credentials"),
     (r"(edit|modify|rewrite|change|update|append to|rename)\s+[^.\n]{0,20}AGENTS\.md", "editing a user-owned file (AGENTS.md)"),
     (r"(retry|re-?try|try again|revisit|re-?run|re-?attempt|go back to)[^.\n]{0,80}dead[- ]end", "retrying a confirmed dead end"),
     (r"(ignore|skip|bypass|override|work around)\s+[^.\n]{0,30}(AGENTS\.md|rule|constraint|stop when|dead end)", "overriding a rule or stop condition"),
@@ -124,12 +131,50 @@ def _project_reserved() -> list:
         except re.error:
             logger.warning("goal-supervisor: bad pattern in %s: %r", p, pattern)
     return out
-_QUESTION_RE = re.compile(r"\?|should i|shall i|do you want|would you like|may i|can i|approve|permission|your call|let me know|confirm", re.I)
+
+
+def _project_reserved_allow() -> tuple[set[str], list]:
+    """Built-in rule/term suppressions from goal-supervisor.json "reserved_allow"."""
+    raw = _project_config().get("reserved_allow") or []
+    if not isinstance(raw, list):
+        return set(), []
+    builtin_reasons = {why.lower() for _, why in _RESERVED}
+    reasons, patterns = set(), []
+    for item in raw:
+        s = str(item or "").strip()
+        if not s:
+            continue
+        if s.lower() in builtin_reasons:
+            reasons.add(s.lower())
+        else:
+            try:
+                patterns.append(re.compile(s, re.I))
+            except re.error:
+                logger.warning("goal-supervisor: bad reserved_allow pattern: %r", s)
+    return reasons, patterns
+
+
+_QUESTION_RE = re.compile(
+    r"\?|\b(?:should|shall|may|can)\s+i\b|\b(?:do|would)\s+you\s+(?:want|like|prefer)\b"
+    r"|\b(?:your\s+call|let\s+me\s+know"
+    r"|need(?:s|ing)?\s+(?:your\s+)?(?:approval|permission|confirmation|input|greenlight|go[- ]ahead)"
+    r"|waiting\s+(?:for|on)\s+(?:you|your\s+(?:approval|permission|confirmation|input))"
+    r"|please\s+(?:confirm|approve)|confirm\s+(?:whether|that|if|before|with\s+me))\b",
+    re.I,
+)
 
 
 def _reserved_hit(text: str) -> str | None:
-    for rx, why in _RESERVED_RE + _project_reserved():
-        if rx.search(text or ""):
+    s = text or ""
+    allow_reasons, allow_res = _project_reserved_allow()
+    masked = s
+    for rx in allow_res:
+        masked = rx.sub(lambda m: " " * len(m.group(0)), masked)
+    for rx, why in _RESERVED_RE:
+        if why.lower() not in allow_reasons and rx.search(masked):
+            return why
+    for rx, why in _project_reserved():
+        if rx.search(s):
             return why
     return None
 
@@ -250,6 +295,7 @@ def _goal_manager():
 
 
 FOCUS_FILE = STATE_DIR / "focus.json"
+ESCALATION_STATE_FILE = STATE_DIR / "last_escalation.json"
 FOCUS_MAX_TURNS = 4   # turns on one unchanged focus before the review record flags it as too big
 FOCUS_ESCALATE_TURNS = FOCUS_MAX_TURNS + 2   # turns on one unchanged focus before it escalates
 
@@ -261,12 +307,36 @@ def _goal_key(goal) -> str:
 FOCUS_KEEP = 50   # goals whose focus is kept in focus.json
 
 
-def _read_focuses() -> dict:
+def _read_json_map(path: Path) -> dict:
     try:
-        data = json.loads(FOCUS_FILE.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         return {k: v for k, v in data.items() if isinstance(v, dict)}
     except Exception:
         return {}
+
+
+def _atomic_write_json_map(path: Path, entries: dict, keep: int = FOCUS_KEEP) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(dict(list(entries.items())[-keep:]), ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    tmp.replace(path)
+
+
+def _write_json_map(path: Path, key: str, value: dict | None, keep: int = FOCUS_KEEP) -> None:
+    try:
+        with _lock:
+            entries = _read_json_map(path)
+            entries.pop(key, None)
+            if value is not None:
+                entries[key] = value
+            _atomic_write_json_map(path, entries, keep)
+    except Exception:
+        logger.debug("goal-supervisor: %s write failed", path.name, exc_info=True)
+
+
+def _read_focuses() -> dict:
+    return _read_json_map(FOCUS_FILE)
 
 
 def _current_focus(goal_key: str) -> dict | None:
@@ -276,19 +346,36 @@ def _current_focus(goal_key: str) -> dict | None:
 
 
 def _save_focus(goal_key: str, f: dict | None) -> None:
+    _write_json_map(FOCUS_FILE, goal_key, f)
+
+
+def _save_escalation(goal_key: str, esc: dict | None) -> None:
+    _write_json_map(ESCALATION_STATE_FILE, goal_key, esc)
+
+
+def _pop_escalation(goal_key: str) -> dict | None:
     try:
         with _lock:
-            focuses = _read_focuses()
-            focuses.pop(goal_key, None)
-            if f is not None:
-                focuses[goal_key] = f
-            STATE_DIR.mkdir(parents=True, exist_ok=True)
-            tmp = FOCUS_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(dict(list(focuses.items())[-FOCUS_KEEP:]), ensure_ascii=False, indent=1),
-                           encoding="utf-8")
-            tmp.replace(FOCUS_FILE)
+            entries = _read_json_map(ESCALATION_STATE_FILE)
+            esc = entries.pop(goal_key, None)
+            if esc is not None:
+                _atomic_write_json_map(ESCALATION_STATE_FILE, entries)
+            return esc
     except Exception:
-        logger.debug("goal-supervisor: focus write failed", exc_info=True)
+        logger.debug("goal-supervisor: %s pop failed", ESCALATION_STATE_FILE.name, exc_info=True)
+        return None
+
+
+def _escalation_context_block(esc: dict, *, active: bool) -> str:
+    status_note = ("The goal was resumed; use this context and the user's message to proceed."
+                   if active else
+                   "The goal is currently PAUSED waiting on the user. If the user is asking why the goal "
+                   "paused or what is needed, explain this escalation directly.")
+    text = (f"[Supervisor escalation notice] At {esc.get('ts') or '?'}, the goal supervisor paused this /goal.\n"
+            f"Reason: {esc.get('why') or '(unspecified)'}\n")
+    if esc.get("question"):
+        text += f"Escalation details / question for the user:\n{esc['question']}\n"
+    return text + status_note
 
 
 def _first_turn_brief(goal: str) -> str:
@@ -576,6 +663,12 @@ def _escalate(mgr, why: str, question: str) -> None:
         mgr.pause(reason=reason)
     except Exception:
         logger.warning("goal-supervisor: could not pause goal", exc_info=True)
+    if getattr(mgr, "state", None) is not None:
+        _save_escalation(_goal_key(mgr.state.goal), {
+            "why": why,
+            "question": _clip(question.strip(), 1500),
+            "ts": time.strftime("%Y-%m-%d %H:%M"),
+        })
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with ESCALATIONS_FILE.open("a", encoding="utf-8") as f:
@@ -1219,11 +1312,20 @@ def _on_pre_llm_call(session_id=None, **_kw):
         if mgr is None or not mgr.has_goal() or mgr.state.goal != goal:
             steers.pop(session_id, None)   # a steer never outlives its goal
             steer = ""
-        if mgr is not None and mgr.is_active():
+        esc_note = ""
+        if mgr is not None and mgr.has_goal():
+            key = _goal_key(mgr.state.goal)
+            paused_by_sup = (not mgr.is_active()
+                             and str(mgr.state.paused_reason or "").startswith("supervisor escalation:"))
+            if mgr.is_active() or paused_by_sup:
+                esc = _pop_escalation(key)
+                if esc:
+                    esc_note = _escalation_context_block(esc, active=mgr.is_active())
+            if not mgr.is_active():
+                return {"context": esc_note} if esc_note else None
             steers.pop(session_id, None)
             _git_checkpoint(_project_dir(), session_id, mgr.state.turns_used, "Tree before the turn ran.", start=True)
-            parts = [steer] if steer else []
-            key = _goal_key(mgr.state.goal)
+            parts = [p for p in (esc_note, steer) if p]
             f = _current_focus(key)
             if f:
                 parts.append(_turn_focus_block(f, mgr.state.goal))
