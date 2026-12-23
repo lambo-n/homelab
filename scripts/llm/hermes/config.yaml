@@ -9,8 +9,8 @@ _config_version: 60
 
 # Catalog plugins Hermes installs and enables in every profile unless they are
 # listed here as already handled: a Gemini provider, the phone app's connector
-# and two chat platforms. None is used. `hermes plugins install <name>` still
-# installs one by name.
+# and two chat platforms. `hermes plugins install <name>` still installs one by
+# name; install.sh keeps the connector enabled in a profile that has it.
 _default_plugins_installed:
   - google
   - hermes-mobile-app-connector
