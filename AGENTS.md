@@ -167,6 +167,14 @@ itself (unattended-upgrades), and kured and `llm-reboot` do the reboots: see
    an image, music or speech model, its own service and its needrestart
    exemption. Do it without being asked. `.github/scripts/llm-preset-check.py`
    catches most of what's missed.
+10. **Hermes changes go on the `hermes` branch.** It is long-lived: commit
+   anything under `scripts/llm/hermes/`, and the docs that go with it, there
+   instead of on `main` or a new feature branch. Open its PR to `main` only
+   when the owner asks, and merge with a merge commit, never squash or rebase,
+   which would make the next PR repeat the old commits. Afterwards bring
+   `main` back in with `git merge origin/main`. The `hermes-keep-branch`
+   ruleset on GitHub blocks deleting it. Everything else still branches from
+   `main`.
 
 ---
 

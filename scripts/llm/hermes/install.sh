@@ -34,8 +34,9 @@
 #            goal-supervisor.yaml, which enables it
 # Each keeps its own memory, sessions and skills. A run replaces config.yaml
 # except what Hermes set for this machine: command_allowlist (the commands
-# approved with "always" in that profile), webapp and
-# gateway.service_install_choice (see kept_local).
+# approved with "always" in that profile), webapp,
+# gateway.service_install_choice and whether the phone app's connector plugin
+# is enabled (see kept_local).
 #
 # patches/*.patch are local fixes to the pinned release's source, applied to
 # $HERMES_HOME/hermes-agent on every run (--config-only too, since a reinstall
@@ -115,8 +116,9 @@ done
 
 # The settings Hermes writes for this machine alone, as a YAML overlay;
 # nothing when the profile has none: command_allowlist (commands approved with
-# "always"), webapp (`hermes webapp` turns it on, for the phone app over SSH)
-# and gateway.service_install_choice (`hermes gateway install`).
+# "always"), webapp (`hermes webapp` turns it on, for the phone app over SSH),
+# gateway.service_install_choice (`hermes gateway install`) and the phone app's
+# push notifications (`hermes plugins install hermes-mobile-app-connector`).
 kept_local() {
   [[ -f $1 ]] || return 0
   "$PY" -I - "$1" <<'PY'
@@ -130,6 +132,9 @@ kept = {k: live[k] for k in ("command_allowlist", "webapp") if live.get(k)}
 choice = (live.get("gateway") or {}).get("service_install_choice")
 if choice:
     kept["gateway"] = {"service_install_choice": choice}
+connector = "hermes-mobile-app-connector"
+if connector in ((live.get("plugins") or {}).get("enabled") or []):
+    kept["plugins"] = {"enabled": [connector]}
 if kept:
     yaml.dump(kept, sys.stdout)
 PY
