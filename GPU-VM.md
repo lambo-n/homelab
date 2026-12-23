@@ -621,7 +621,8 @@ History and the restore-test numbers:
   any Linux machine on the LAN (re-run with `--config-only` after editing any
   of them). It replaces each profile's `config.yaml` but keeps what Hermes
   set there for that machine alone: `command_allowlist` (the commands
-  approved with "always"), `webapp` and `gateway.service_install_choice`.
+  approved with "always"), `webapp`, `gateway.service_install_choice` and
+  whether `hermes-mobile-app-connector` is enabled.
   A patch that fails to apply stops `install.sh`, so check them
   when the pinned version changes.
 
@@ -653,14 +654,28 @@ History and the restore-test numbers:
   hermes gateway install --start-now --start-on-login
   ```
 
-  Push notifications would need the `hermes-mobile-app-connector` plugin and
-  Nous's push relay; the plugin stays out (*The config* below), so the app
-  has none.
+  **Push notifications** come from the official `hermes-mobile-app-connector`
+  plugin, installed on the PC in every profile, since each profile has its own
+  plugins and pairing. The gateway loads it without a restart:
+
+  ```bash
+  hermes plugins install hermes-mobile-app-connector --enable --yes-deps
+  for p in chat dense heretic humanizer roblox supervisor; do
+    hermes -p "$p" plugins install hermes-mobile-app-connector --enable --yes-deps
+  done
+  ```
+
+  Then pair in the app: *Settings → Notifications → Instances*, the PC, *Set
+  up notifications*, *Send Test*. Notifications leave the LAN through the push
+  relay the app pairs with; previews are end-to-end encrypted. `install.sh`
+  keeps the plugin enabled wherever it is, and adds it nowhere: a new profile
+  or machine needs the command above.
 
   | Command | Healthy |
   |---|---|
   | `systemctl --user is-active hermes-gateway` | `active` |
   | `hermes webapp --status` | `Serving at http://127.0.0.1:9120` |
+  | `hermes plugins list`, and with `-p <profile>` | `hermes-mobile-app-connector` `enabled` |
   | `curl -s 127.0.0.1:9120/api/status` | `"auth_required":false`, `"bound_host":"127.0.0.1"`; any other `bound_host` turns the sign-in gate on and the app is refused without a token |
 
   > ⚠️ **`HERMES_DASHBOARD_SESSION_TOKEN=file:…` naming a missing file stops
@@ -836,13 +851,14 @@ History and the restore-test numbers:
   - language-server diagnostics after edits on (`lsp.enabled`, off in
     Hermes' defaults);
   - the catalog plugins Hermes installs by default (a Gemini provider, two
-    chat platforms, the phone app's connector) left out, through
-    `_default_plugins_installed`. That marker takes effect only once
+    chat platforms, the phone app's connector) not added by default, through
+    `_default_plugins_installed`; the PC has the connector by choice (*Push
+    notifications* above). That marker takes effect only once
     `install.sh` has written `config.yaml`, and the installer runs before it,
     so a first install over an older config still adds all four to every
-    profile, with the Gemini provider enabled. Remove them afterwards in each
-    profile: `hermes -p dense plugins remove qqbot` and so on, or without
-    `-p` for the default profile;
+    profile, with the Gemini provider enabled. Remove the unwanted ones
+    afterwards in each profile: `hermes -p dense plugins remove qqbot` and so
+    on, or without `-p` for the default profile;
   - `AGENTS.md` and the other instruction files write-protected
     (`security.protected_instruction_files`);
   - standing rules to push back on impossible asks, ask when a term is
