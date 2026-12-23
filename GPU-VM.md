@@ -1050,7 +1050,12 @@ History and the restore-test numbers:
   leaves the focus as it was; three in a row escalate, since the agent would
   otherwise repeat that focus with nobody replacing it. A project can add its own reserved topics in
   `goal-supervisor.json` and standing decisions in `goal-supervisor.md`,
-  both beside `goal.md`. The plugin reaches into Hermes internals
+  both beside `goal.md`. `reserved_allow` in the same JSON file loosens the
+  built-in topics for that project: an entry that is a rule's exact reason
+  (`"account / credentials"`) turns the whole rule off, and any other entry is
+  a regex whose matches the built-in rules ignore. ⚠️ It can turn off any
+  built-in rule, sudo included, so prefer a narrow regex. The project's own
+  `reserved` topics still apply. The plugin reaches into Hermes internals
   (`GoalManager.evaluate_after_turn`, the agent's `steer` and iteration
   budget), so run [`test_goal_supervisor.py`](scripts/llm/hermes/plugins/test_goal_supervisor.py)
   against a new release before adopting it: copy it into the release's
