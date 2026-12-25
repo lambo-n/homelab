@@ -36,8 +36,8 @@ Effort: **S** under an hour or two, **M** an evening, **L** a project.
 | 5 | Grow `k3s-worker1`'s root disk | S | owner |
 | 6 | Give k3s and Flux an update path | M | both |
 | 7 | Run speech-to-text on the CPU | S–M | assistant |
-| 8 | Decide whether the voice assistant stays | S | owner |
-| 9 | Copy personal files off the host | M | both |
+| 8 | Get the voice satellite back online | S | owner |
+| 9 | Copy the PC backups off the host | M | both |
 | 10 | Save the unsaved patches from VM 105 **B** | S | assistant |
 | 11 | Stop stray model loads and heavy compactions | S | both |
 | 12 | Fix the images Renovate can't update | S | assistant |
@@ -50,7 +50,7 @@ Effort: **S** under an hour or two, **M** an evening, **L** a project.
 | 19 | Smaller items | S | either |
 
 **Order matters in two places:** do 1 before 5, 6 or 16, because all three
-restart nodes. Do 8 before spending time on the voice half of 7.
+restart nodes. Do 7 before 8, so voice has speech-to-text when it is back.
 
 ### 1. Save a copy of MinIO's image (B)
 
@@ -94,7 +94,7 @@ restart nodes. Do 8 before spending time on the voice half of 7.
 | Jellyfin users and watch history | `k3s-worker1` root disk | **no** | **none** |
 | Dev VM, OpenTofu state | root disk | **no** | **none** |
 | Proxmox host config | boot mirror | **no** | partly in docs |
-| Personal files (261 GiB) | `sas-pool` | yes | **none** |
+| PC backups (246 GiB) | `sas-pool` | yes | only the PCs themselves |
 | Jellyfin library | `sas-pool` | 7 days | none |
 | Generated images and music, custom GGUFs | `llm-pool` | **no** | **none** |
 | VM 105 setup | root disk | no | mostly `scripts/` |
@@ -149,25 +149,30 @@ restart nodes. Do 8 before spending time on the voice half of 7.
 - **Limit:** voice also needs a language model, and `fast` is off in the same
   modes. This item alone fixes transcription, not voice.
 
-### 8. Decide whether the voice assistant stays
+### 8. Get the voice satellite back online
+
+The voice assistant stays, with light use.
 
 - **Evidence:** the satellite's last sensor data is from 2026-10-15. It is
   `unavailable` in Home Assistant and doesn't answer a ping. `VOICE.md` says it
   works end to end.
-- **Keep it:** power-cycle or reflash it, do item 7, find a home for a small
-  language model outside the agent modes, and expose something useful to it,
-  such as the weather and the to-do list.
-- **Park it:** Home Assistant, `voice-db` and Piper can go. So can the "beside
-  `fast`" variant of each large model, which generated almost nothing in two
-  weeks. That simplifies `llm-mode` and `llm-autoswitch` a lot.
+- **Do:** power-cycle or reflash it. Then add an alert for when it has been
+  unavailable for a day, so the next outage is noticed.
+- **To make it worth using:** do item 7, find a home for a small language model
+  outside the agent modes, and expose something useful to it, such as the
+  weather and the to-do list.
 
-### 9. Copy personal files off the host
+### 9. Copy the PC backups off the host
 
-- **Evidence:** 261 GiB in `sas-pool/data` sits on one RAIDZ1 of same-batch
-  2018 drives. `HARDWARE.md` says not to keep the only copy of anything there.
-- **Do:** a second restic repository on B2 without `media/`. At an assumed
-  $6 per TB-month that is roughly $1.70 a month. Skip this if the files already
-  have another copy.
+- **Evidence:** 246 GiB in `sas-pool/data/linux-backups` holds backups of three
+  computers, on one RAIDZ1 of same-batch 2018 drives. `HARDWARE.md` says not to
+  keep the only copy of anything there.
+- **What matters:** a backup of a PC that still holds the files is already a
+  second copy. A backup of a wiped or retired PC may be the only one.
+- **Do:** put whatever exists only here into a second restic repository on B2.
+  All of it would cost roughly $1.60 a month at an assumed $6 per TB-month.
+- **Also:** the older backups are not refreshed. Delete any that a newer one
+  covers, after checking.
 
 ### 10. Save the unsaved patches from VM 105 (B)
 
@@ -273,11 +278,15 @@ There are no extra worktrees or stashes. What is left over, all ignored by git:
 - **Network policy:** none outside `flux-system`. Egress rules for `sunfire`
   and `search` are the only ones worth the trouble.
 - **Tailnet policy:** add a `tests` block that denies k3s `:6443`.
+- **Clan site path:** traffic is low by nature, but the tunnel has carried 0
+  requests in the 5.6 days since its pod started. Load one guide image and see
+  whether `cloudflared_tunnel_total_requests` moves. If it doesn't, either the
+  Worker serves it from cache or the path is broken.
 - **Boot mirror health (B):** iDRAC can email about disks, power supplies and
   fans, which would replace the manual check.
 - **VM 105 leftovers:** about 107 GB of unused models and wake-word training
-  data. There is no hurry with 1.1 TB free. Keep the training data until item
-  8 is decided.
+  data. There is no hurry with 1.1 TB free. Keep the training data, which is
+  needed to retrain the wake word.
 
 ## New uses, best fit first
 
@@ -306,12 +315,7 @@ dashboard, and Jellyfin on the B70 (already ruled out in `GITOPS.md`).
 
 ## Questions for the owner
 
-- **Is the clan site using this backend?** The tunnel has carried 0 requests in
-  the 5.6 days since its pod started. That could mean no visitors, caching in
-  the Worker or a broken path. Load one guide image and see whether
-  `cloudflared_tunnel_total_requests` moves.
-- **Does the voice assistant stay?** (item 8)
-- **Do the personal files have another copy?** (item 9)
+- **Which PC backups are the only copy?** (item 9)
 - **Where should alerts go?** (item 4)
 
 ## Doc fixes to make along the way

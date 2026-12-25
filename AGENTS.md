@@ -109,6 +109,8 @@ Design for this, and check it if a decision depends on it.
 - **Local agents on VM 105 are the main workload.** Their mode stops
   speech-to-text and the small `fast` model on purpose, so voice and
   transcribe failing then is expected.
+- **Voice and the clan site are kept on purpose** despite light use. Low
+  traffic isn't a reason to propose removing them.
 - **It runs around the clock** and reboots for patches. Cold start still has
   to work without the internet where possible.
 - **RAM and CPU are plentiful.** VRAM, the single model slot and the nodes'
